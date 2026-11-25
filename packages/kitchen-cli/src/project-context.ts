@@ -50,21 +50,25 @@ export async function resolveProjectContext(
       throw new Error(`Path is outside mirror root (${mirrorRoot})`);
     }
     const remainder = normalized.slice(normalizedRoot.length + 1);
-    const segments = remainder.split(path.sep);
-    const projectSlug = segments[0];
-    if (!projectSlug) throw new Error("Could not determine project from path");
-    const relativePath = segments.slice(1).join("/");
-    const projectDir = path.join(mirrorRoot, projectSlug);
-    const convex = await readConvexJson(path.join(projectDir, ".kitchen"));
-    if (!convex?.deploymentUrl) {
-      throw new Error(`Missing .kitchen/convex.json under ${projectDir}`);
+    const segments = remainder.split(path.sep).filter(Boolean);
+    if (segments.length === 0) throw new Error("Could not determine project from path");
+
+    for (const depth of [2, 1]) {
+      if (segments.length < depth) continue;
+      const projectSlug = segments.slice(0, depth).join("/");
+      const projectDir = path.join(mirrorRoot, ...segments.slice(0, depth));
+      const convex = await readConvexJson(path.join(projectDir, ".kitchen"));
+      if (!convex?.deploymentUrl) continue;
+      return {
+        convexUrl: convex.deploymentUrl,
+        projectId: convex.projectId,
+        projectSlug,
+        relativePath: segments.slice(depth).join("/"),
+      };
     }
-    return {
-      convexUrl: convex.deploymentUrl,
-      projectId: convex.projectId,
-      projectSlug,
-      relativePath,
-    };
+    throw new Error(
+      `Missing .kitchen/convex.json under ${path.join(mirrorRoot, segments[0]!)}`,
+    );
   }
 
   let dir = cwd;

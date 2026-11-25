@@ -20,6 +20,7 @@ export function OrganizationTab({
   const createProject = useMutation(api.admin.createProject);
   const transferOwnership = useMutation(api.admin.transferProjectOwnership);
   const setProjectProperties = useMutation(api.admin.setProjectProperties);
+  const revokeManager = useMutation(api.admin.revokeManager);
 
   const [orgName, setOrgName] = useState("");
   const [orgSlug, setOrgSlug] = useState("");
@@ -184,6 +185,23 @@ export function OrganizationTab({
                     >
                       Reset ACL defaults
                     </button>
+                    {project.properties?.manager && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setError(null);
+                          try {
+                            await revokeManager({ projectId: project._id });
+                            setStatus("Manager revoked.");
+                          } catch (err) {
+                            setError(getErrorMessage(err, "Could not revoke manager"));
+                          }
+                        }}
+                        className="text-xs text-stone-500 hover:text-stone-800"
+                      >
+                        Revoke manager ({project.properties.manager})
+                      </button>
+                    )}
                     <div className="flex gap-2">
                       <input
                         type="email"

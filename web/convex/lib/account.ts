@@ -1,9 +1,10 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { isOrgFile, isUserRoot, KIND_USER } from "./tree";
 
 type Ctx = QueryCtx | MutationCtx;
 
-export const ACCOUNT_KIND = "account";
+export const ACCOUNT_KIND = KIND_USER;
 export const DEFAULT_USER_ROLE = "user";
 
 export function defaultUsernamePlaceholder(email: string): string {
@@ -26,21 +27,13 @@ export function normalizeUsername(raw: string): string {
 export function isAccountFile(
   file: Pick<Doc<"files">, "type" | "parentId" | "properties">,
 ): boolean {
-  return (
-    file.type === "dir" &&
-    file.parentId === undefined &&
-    file.properties.kind === ACCOUNT_KIND
-  );
+  return isUserRoot(file);
 }
 
 export function isLegacyOrgFile(
   file: Pick<Doc<"files">, "type" | "parentId" | "properties">,
 ): boolean {
-  return (
-    file.type === "dir" &&
-    file.parentId === undefined &&
-    file.properties.kind !== ACCOUNT_KIND
-  );
+  return isOrgFile(file);
 }
 
 export function isAccountProject(
@@ -102,26 +95,25 @@ export async function findOrgIdForProject(
   ctx: Ctx,
   project: Doc<"files">,
 ): Promise<Id<"files"> | null> {
-  for (const [key] of Object.entries(project.properties)) {
-    if (!key.startsWith("org:")) continue;
-    const slug = key.slice("org:".length);
-    const orgs = await ctx.db.query("files").collect();
-    for (const org of orgs) {
-      if (!isLegacyOrgFile(org)) continue;
-      if (org.properties[key] !== undefined || org.name === slug) {
-        return org._id;
-      }
-      if (org.properties[`org:${slug}`] !== undefined) return org._id;
-    }
-  }
+  if (!project.parentId) return null;
+  const parent = await ctx.db.get(project.parentId);
+  if (parent && isOrgFile(parent)) return parent._id;
   return null;
 }
 
 export function projectRootFromChain(chain: Doc<"files">[]): Doc<"files"> | undefined {
-  if (chain.length === 0) return undefined;
-  const root = chain[chain.length - 1];
-  if (!root?.parentId) return undefined;
-  const account = chain.find((f) => f._id === root.parentId);
-  if (account && isAccountFile(account)) return root;
-  return chain.length >= 2 ? chain[chain.length - 2] : undefined;
+  for (let i = 0; i < chain.length; i++) {
+    const node = chain[i]!;
+    const parent = chain[i + 1] ?? null;
+    if (
+      node.type === "dir" &&
+      parent &&
+      (isOrgFile(parent) || isUserRoot(parent)) &&
+      !isOrgFile(node) &&
+      !isUserRoot(node)
+    ) {
+      return node;
+    }
+  }
+  return undefined;
 }

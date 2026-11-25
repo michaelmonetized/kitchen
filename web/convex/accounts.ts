@@ -54,6 +54,14 @@ export const completeOnboarding = mutation({
       throw new ConvexError("USERNAME_TAKEN");
     }
 
+    const reclaim = await ctx.db
+      .query("username_redirects")
+      .withIndex("by_from", (q) => q.eq("fromUsername", username).eq("dropped", false))
+      .collect();
+    for (const row of reclaim) {
+      await ctx.db.patch(row._id, { dropped: true });
+    }
+
     const accountId = await ensureAccountForUser(ctx, user);
     const account = await ctx.db.get(accountId);
     if (!account) throw new ConvexError("ACCOUNT_NOT_FOUND");
@@ -97,6 +105,16 @@ export const changeUsername = mutation({
       .withIndex("by_username", (q) => q.eq("username", newUsername))
       .unique();
     if (taken) throw new ConvexError("USERNAME_TAKEN");
+
+    const reclaim = await ctx.db
+      .query("username_redirects")
+      .withIndex("by_from", (q) =>
+        q.eq("fromUsername", newUsername).eq("dropped", false),
+      )
+      .collect();
+    for (const row of reclaim) {
+      await ctx.db.patch(row._id, { dropped: true });
+    }
 
     if (!user.accountFileId) throw new ConvexError("ACCOUNT_NOT_FOUND");
 

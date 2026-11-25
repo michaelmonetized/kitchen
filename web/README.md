@@ -59,4 +59,4 @@ npm run build
 - `src/app/(app)/` — authenticated product
 - `src/app/(auth)/` — Clerk sign-in/up
 
-See [docs/the-kitchen-way.md](../docs/the-kitchen-way.md).
+Language: [CONTEXT.md](../CONTEXT.md). Status and remaining work: [README.md](../README.md).

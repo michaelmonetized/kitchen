@@ -1,11 +1,11 @@
 import type { Doc } from "../_generated/dataModel";
 import { ConvexError } from "convex/values";
-import { isAccountFile, isLegacyOrgFile } from "./account";
+import { isOrgFile, isUserRoot } from "./tree";
 
 export function isOrg(
   file: Pick<Doc<"files">, "type" | "parentId" | "properties">,
 ): boolean {
-  return isLegacyOrgFile(file);
+  return isOrgFile(file);
 }
 
 export function assertValidParent(
@@ -15,7 +15,7 @@ export function assertValidParent(
 ): void {
   if (parentId === undefined) {
     if (type !== "dir") {
-      throw new ConvexError("Only account/org roots may have null parent");
+      throw new ConvexError("Only user roots may have null parent");
     }
     return;
   }
@@ -30,6 +30,6 @@ export function isRootDir(
   return (
     file.type === "dir" &&
     file.parentId === undefined &&
-    (isAccountFile(file) || isLegacyOrgFile(file))
+    isUserRoot(file)
   );
 }

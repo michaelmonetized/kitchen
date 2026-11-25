@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { PageFrame } from "@/components/marketing/PageFrame";
 
 export const metadata: Metadata = {
   title: "Pricing — Kitchen",
@@ -41,10 +42,10 @@ const PLANS = [
 
 export default function PricingPage() {
   return (
-    <main className="px-4 py-16 sm:px-6 sm:py-24">
-      <div className="mx-auto max-w-4xl text-center">
-        <p className="text-sm font-medium uppercase tracking-widest text-accent">Pricing</p>
-        <h1 className="mt-3 text-4xl font-semibold tracking-tight text-foreground">
+    <PageFrame wide>
+      <div className="text-center">
+        <p className="mkt-kicker">Pricing</p>
+        <h1 className="mkt-display mt-4 text-5xl text-foreground sm:text-6xl">
           Simple, honest pricing
         </h1>
         <p className="mx-auto mt-4 max-w-xl text-muted">
@@ -57,7 +58,7 @@ export default function PricingPage() {
         {PLANS.map((plan) => (
           <div
             key={plan.name}
-            className={`rounded-2xl border p-8 ${
+            className={`rounded-sm border p-8 ${
               plan.highlighted
                 ? "border-accent bg-accent-muted shadow-sm"
                 : "border-border bg-surface"
@@ -81,13 +82,9 @@ export default function PricingPage() {
             </ul>
             <Link
               href="/sign-up"
-              className={`mt-8 inline-block rounded-full px-6 py-2.5 text-sm font-medium transition-colors ${
-                plan.highlighted
-                  ? "bg-foreground text-surface hover:bg-muted-foreground"
-                  : "border border-border-strong text-foreground hover:bg-surface-muted"
-              }`}
+              className={`mkt-btn mt-8 ${plan.highlighted ? "mkt-btn-fill" : "mkt-btn-ghost"}`}
             >
-              {plan.cta}
+              {plan.highlighted ? <span>{plan.cta}</span> : plan.cta}
             </Link>
           </div>
         ))}
@@ -96,6 +93,6 @@ export default function PricingPage() {
       <p className="mx-auto mt-12 max-w-lg text-center text-xs text-muted">
         Kitchen is a codename. Pricing and plan names may change before public launch.
       </p>
-    </main>
+    </PageFrame>
   );
 }

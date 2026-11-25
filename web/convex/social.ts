@@ -4,6 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import { canReadAnonymous } from "./lib/authz";
 import { isDeleted } from "./lib/deleted";
 import { getUserOptional } from "./lib/session";
+import { isOrgFile } from "./lib/tree";
 
 export const listPublicProjects = query({
   args: { limit: v.optional(v.number()) },
@@ -24,13 +25,31 @@ export const listPublicProjects = query({
         .withIndex("by_parent", (q) => q.eq("parentId", user.accountFileId))
         .collect();
 
-      for (const project of children) {
-        if (project.type !== "dir" || isDeleted(project.properties)) continue;
-        if (!(await canReadAnonymous(ctx, project._id))) continue;
+      for (const child of children) {
+        if (child.type !== "dir" || isDeleted(child.properties)) continue;
+        if (isOrgFile(child)) {
+          const nested = await ctx.db
+            .query("files")
+            .withIndex("by_parent", (q) => q.eq("parentId", child._id))
+            .collect();
+          for (const project of nested) {
+            if (project.type !== "dir" || isDeleted(project.properties)) continue;
+            if (!(await canReadAnonymous(ctx, project._id))) continue;
+            results.push({
+              username: user.username,
+              projectId: project._id,
+              projectName: project.name,
+              ownerEmail: user.email,
+            });
+            if (results.length >= limit) return results;
+          }
+          continue;
+        }
+        if (!(await canReadAnonymous(ctx, child._id))) continue;
         results.push({
           username: user.username,
-          projectId: project._id,
-          projectName: project.name,
+          projectId: child._id,
+          projectName: child.name,
           ownerEmail: user.email,
         });
         if (results.length >= limit) return results;
@@ -56,12 +75,35 @@ export const getPublicProjectByPath = query({
       .unique();
     if (!user?.accountFileId) return null;
 
-    const project = await ctx.db
+    const children = await ctx.db
       .query("files")
-      .withIndex("by_parent", (q) =>
-        q.eq("parentId", user.accountFileId).eq("name", args.projectName),
-      )
-      .unique();
+      .withIndex("by_parent", (q) => q.eq("parentId", user.accountFileId))
+      .collect();
+
+    let project = children.find(
+      (row) =>
+        row.type === "dir" &&
+        row.name === args.projectName &&
+        !isOrgFile(row) &&
+        !isDeleted(row.properties),
+    );
+
+    if (!project) {
+      for (const child of children) {
+        if (!isOrgFile(child) || isDeleted(child.properties)) continue;
+        const nested = await ctx.db
+          .query("files")
+          .withIndex("by_parent", (q) => q.eq("parentId", child._id))
+          .collect();
+        project = nested.find(
+          (row) =>
+            row.type === "dir" &&
+            row.name === args.projectName &&
+            !isDeleted(row.properties),
+        );
+        if (project) break;
+      }
+    }
 
     if (!project || project.type !== "dir" || isDeleted(project.properties)) {
       return null;

@@ -74,6 +74,7 @@ async function reconcileDir(
         });
         console.log(`reconcile: created dir ${entryPath} in cloud`);
       }
+      if (!dirId) continue;
       await reconcileDir(
         client,
         entryPath,

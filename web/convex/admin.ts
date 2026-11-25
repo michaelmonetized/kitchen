@@ -6,13 +6,27 @@ import { ConvexError } from "convex/values";
 import {
   defaultProjectProperties,
   ensureAccountForUser,
-  isAccountFile,
-  isLegacyOrgFile,
 } from "./lib/account";
-import { assertCanWrite, hasAdmin } from "./lib/authz";
+import {
+  assertCanManageProject,
+  assertCanWrite,
+  canRead,
+  canReadAnonymous,
+  canWrite,
+  hasAdmin,
+} from "./lib/authz";
 import { recordMetadataEvent } from "./lib/metadataAudit";
 import { isOrg } from "./lib/invariants";
 import { requireUser } from "./lib/session";
+import {
+  KIND_ORG,
+  KIND_PROJECT,
+  assertSiblingNameFree,
+  isOrgFile,
+  managerEmailOf,
+  ownerEmailOf,
+} from "./lib/tree";
+import { isDeleted } from "./lib/deleted";
 
 type ReadCtx = QueryCtx | MutationCtx;
 type WriteCtx = MutationCtx;
@@ -26,6 +40,7 @@ const DEFAULT_ROLES = [
   { name: "admin", permissions: ["read", "write", "admin"] },
   { name: "editor", permissions: ["read", "write"] },
   { name: "viewer", permissions: ["read"] },
+  { name: "manager", permissions: ["read", "write"] },
 ] as const;
 
 async function userOrgRoles(ctx: ReadCtx, userId: Id<"users">) {
@@ -106,16 +121,37 @@ export const listOrgsForUser = query({
   handler: async (ctx) => {
     const user = await requireUser(ctx);
     const orgMap = await userOrgRoles(ctx, user._id);
+    const email = user.email.trim().toLowerCase();
+    const seen = new Set<Id<"files">>();
+    const orgs: {
+      org: Doc<"files">;
+      roles: string[];
+      isAdmin: boolean;
+    }[] = [];
 
-    const orgs = [];
+    const pushOrg = async (org: Doc<"files">, roles: string[], isAdmin: boolean) => {
+      if (seen.has(org._id)) return;
+      seen.add(org._id);
+      orgs.push({ org, roles, isAdmin });
+    };
+
     for (const [orgId, meta] of orgMap) {
       const org = await ctx.db.get(orgId);
       if (!org || !isOrg(org)) continue;
-      orgs.push({
-        org,
-        roles: meta.roles,
-        isAdmin: meta.hasAdmin,
-      });
+      const owner = ownerEmailOf(org) === email;
+      await pushOrg(org, meta.roles, meta.hasAdmin || owner);
+    }
+
+    if (user.accountFileId) {
+      const children = await ctx.db
+        .query("files")
+        .withIndex("by_parent", (q) => q.eq("parentId", user.accountFileId))
+        .collect();
+      for (const child of children) {
+        if (!isOrg(child) || isDeleted(child.properties)) continue;
+        const owner = ownerEmailOf(child) === email;
+        await pushOrg(child, owner ? ["admin"] : [], owner);
+      }
     }
 
     return orgs.sort((a, b) => a.org.name.localeCompare(b.org.name));
@@ -131,9 +167,10 @@ export const getOrgContext = query({
 
     const orgMap = await userOrgRoles(ctx, user._id);
     const membership = orgMap.get(args.orgId);
-    if (!membership) return null;
+    const isOwner = ownerEmailOf(org) === user.email.trim().toLowerCase();
+    if (!membership && !isOwner) return null;
 
-    const isAdmin = membership.hasAdmin;
+    const isAdmin = Boolean(membership?.hasAdmin) || isOwner;
 
     const projects = await ctx.db
       .query("files")
@@ -191,7 +228,7 @@ export const getOrgContext = query({
       members: isAdmin
         ? assignments
         : assignments.filter((a) => a.userId === user._id),
-      userRoles: membership.roles,
+      userRoles: membership?.roles ?? (isOwner ? ["admin"] : []),
     };
   },
 });
@@ -208,13 +245,19 @@ export const createOrg = mutation({
 
     if (!name || !slug) throw new ConvexError("INVALID_INPUT");
 
+    const accountId = await ensureAccountForUser(ctx, user);
+    await assertSiblingNameFree(ctx, accountId, slug);
+
     const now = Date.now();
     const orgId = await ctx.db.insert("files", {
       type: "dir",
-      name,
-      parentId: undefined,
+      name: slug,
+      parentId: accountId,
       properties: {
-        [`org:${slug}`]: user.email,
+        kind: KIND_ORG,
+        owner: user.email.trim().toLowerCase(),
+        displayName: name,
+        [`org:${slug}`]: user.email.trim().toLowerCase(),
       },
       forked: false,
       createdAt: now,
@@ -234,34 +277,76 @@ export const createOrg = mutation({
 
 export const createProject = mutation({
   args: {
-    orgId: v.id("files"),
+    orgId: v.optional(v.id("files")),
     name: v.string(),
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    await assertOrgAdmin(ctx, user._id, args.orgId);
-
     const name = args.name.trim();
     if (!name) throw new ConvexError("INVALID_INPUT");
+    const email = user.email.trim().toLowerCase();
 
-    const siblings = await ctx.db
-      .query("files")
-      .withIndex("by_parent", (q) => q.eq("parentId", args.orgId))
-      .collect();
-    if (siblings.some((s) => s.name === name)) {
-      throw new ConvexError("SIBLING_NAME_CONFLICT");
+    if (!args.orgId) {
+      const accountId = await ensureAccountForUser(ctx, user);
+      await assertSiblingNameFree(ctx, accountId, name);
+      const now = Date.now();
+      return await ctx.db.insert("files", {
+        type: "dir",
+        name,
+        parentId: accountId,
+        properties: {
+          ...defaultProjectProperties(email),
+          kind: KIND_PROJECT,
+        },
+        forked: false,
+        createdAt: now,
+        updatedAt: now,
+      });
     }
 
+    const org = await ctx.db.get(args.orgId);
+    if (!org || !isOrgFile(org)) throw new ConvexError("ORG_NOT_FOUND");
+    if (!(await canWrite(ctx, user._id, args.orgId))) {
+      throw new ConvexError("FORBIDDEN");
+    }
+
+    await assertSiblingNameFree(ctx, args.orgId, name);
+    const owner = ownerEmailOf(org) ?? email;
+    const roleIds = await ensureDefaultRoles(ctx, args.orgId);
+
     const now = Date.now();
-    return await ctx.db.insert("files", {
+    const projectId = await ctx.db.insert("files", {
       type: "dir",
       name,
       parentId: args.orgId,
-      properties: { ...DEFAULT_PROJECT_PROPERTIES },
+      properties: {
+        ...DEFAULT_PROJECT_PROPERTIES,
+        kind: KIND_PROJECT,
+        owner,
+        manager: email,
+        "role:manager": "write",
+      },
       forked: false,
       createdAt: now,
       updatedAt: now,
     });
+
+    const existing = await ctx.db
+      .query("user_roles")
+      .withIndex("by_user", (q) => q.eq("userId", user._id))
+      .collect();
+    const alreadyManager = existing.some(
+      (a) => a.roleId === roleIds.manager && a.projectFileId === projectId,
+    );
+    if (!alreadyManager) {
+      await ctx.db.insert("user_roles", {
+        userId: user._id,
+        roleId: roleIds.manager,
+        projectFileId: projectId,
+      });
+    }
+
+    return projectId;
   },
 });
 
@@ -352,7 +437,11 @@ export const inviteMember = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    await assertOrgAdmin(ctx, user._id, args.orgId);
+    if (args.projectFileId) {
+      await assertCanManageProject(ctx, user._id, args.projectFileId);
+    } else {
+      await assertOrgAdmin(ctx, user._id, args.orgId);
+    }
 
     const role = await ctx.db.get(args.roleId);
     if (!role || role.orgFileId !== args.orgId) {
@@ -399,7 +488,40 @@ export const removeMember = mutation({
     if (!role) throw new ConvexError("ROLE_NOT_FOUND");
 
     await assertOrgAdmin(ctx, user._id, role.orgFileId);
+    const memberId = assignment.userId;
+    const orgId = role.orgFileId;
     await ctx.db.delete(args.assignmentId);
+
+    const member = await ctx.db.get(memberId);
+    if (member) {
+      const remaining = await ctx.db
+        .query("user_roles")
+        .withIndex("by_user", (q) => q.eq("userId", memberId))
+        .collect();
+      let stillInOrg = false;
+      for (const row of remaining) {
+        const r = await ctx.db.get(row.roleId);
+        if (r?.orgFileId === orgId) {
+          stillInOrg = true;
+          break;
+        }
+      }
+      if (!stillInOrg) {
+        const projects = await ctx.db
+          .query("files")
+          .withIndex("by_parent", (q) => q.eq("parentId", orgId))
+          .collect();
+        const email = member.email.trim().toLowerCase();
+        for (const project of projects) {
+          if (managerEmailOf(project) !== email) continue;
+          const { manager: _drop, ...rest } = project.properties;
+          await ctx.db.patch(project._id, {
+            properties: rest,
+            updatedAt: Date.now(),
+          });
+        }
+      }
+    }
   },
 });
 
@@ -439,25 +561,144 @@ export const createAccountProject = mutation({
     const accountId = await ensureAccountForUser(ctx, user);
     const name = args.name.trim();
     if (!name) throw new ConvexError("INVALID_INPUT");
-
-    const siblings = await ctx.db
-      .query("files")
-      .withIndex("by_parent", (q) => q.eq("parentId", accountId))
-      .collect();
-    if (siblings.some((s) => s.name === name)) {
-      throw new ConvexError("SIBLING_NAME_CONFLICT");
-    }
-
+    await assertSiblingNameFree(ctx, accountId, name);
     const now = Date.now();
     return await ctx.db.insert("files", {
       type: "dir",
       name,
       parentId: accountId,
-      properties: defaultProjectProperties(user.email),
+      properties: {
+        ...defaultProjectProperties(user.email),
+        kind: KIND_PROJECT,
+      },
       forked: false,
       createdAt: now,
       updatedAt: now,
     });
+  },
+});
+
+export const revokeManager = mutation({
+  args: { projectId: v.id("files") },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx);
+    const project = await ctx.db.get(args.projectId);
+    if (!project || project.type !== "dir" || !project.parentId) {
+      throw new ConvexError("NOT_FOUND");
+    }
+    const org = await ctx.db.get(project.parentId);
+    if (!org || !isOrgFile(org)) throw new ConvexError("NOT_AN_ORG_PROJECT");
+    if (!(await hasAdmin(ctx, user._id, org._id))) {
+      throw new ConvexError("FORBIDDEN");
+    }
+    const manager = managerEmailOf(project);
+    const { manager: _drop, ...rest } = project.properties;
+    await ctx.db.patch(args.projectId, {
+      properties: rest,
+      updatedAt: Date.now(),
+    });
+    if (manager) {
+      const managerUser = await ctx.db
+        .query("users")
+        .withIndex("by_email", (q) => q.eq("email", manager))
+        .unique();
+      if (managerUser) {
+        const assignments = await ctx.db
+          .query("user_roles")
+          .withIndex("by_user", (q) => q.eq("userId", managerUser._id))
+          .collect();
+        for (const assignment of assignments) {
+          if (assignment.projectFileId !== args.projectId) continue;
+          await ctx.db.delete(assignment._id);
+        }
+      }
+    }
+    return args.projectId;
+  },
+});
+
+export const forkProject = mutation({
+  args: { projectId: v.id("files") },
+  handler: async (ctx, args) => {
+    const user = await requireUser(ctx);
+    const source = await ctx.db.get(args.projectId);
+    if (!source || source.type !== "dir") throw new ConvexError("NOT_FOUND");
+
+    const allowed =
+      (await canRead(ctx, user._id, args.projectId)) ||
+      (await canReadAnonymous(ctx, args.projectId));
+    if (!allowed) throw new ConvexError("FORBIDDEN");
+    if (!(await canReadAnonymous(ctx, args.projectId))) {
+      throw new ConvexError("NOT_PUBLIC");
+    }
+
+    const accountId = await ensureAccountForUser(ctx, user);
+    let name = source.name;
+    const siblings = await ctx.db
+      .query("files")
+      .withIndex("by_parent", (q) => q.eq("parentId", accountId))
+      .collect();
+    const taken = new Set(siblings.map((s) => s.name));
+    if (taken.has(name)) {
+      let i = 2;
+      while (taken.has(`${name}-${i}`)) i += 1;
+      name = `${name}-${i}`;
+    }
+
+    const now = Date.now();
+    const email = user.email.trim().toLowerCase();
+    const destId = await ctx.db.insert("files", {
+      type: "dir",
+      name,
+      parentId: accountId,
+      properties: {
+        ...defaultProjectProperties(email),
+        kind: KIND_PROJECT,
+      },
+      forked: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    async function copyNode(
+      fromId: Id<"files">,
+      toParentId: Id<"files">,
+    ): Promise<void> {
+      const rows = await ctx.db
+        .query("files")
+        .withIndex("by_parent", (q) => q.eq("parentId", fromId))
+        .collect();
+      for (const row of rows) {
+        if (isDeleted(row.properties)) continue;
+        if (!(await canReadAnonymous(ctx, row._id))) continue;
+        const copyId = await ctx.db.insert("files", {
+          type: row.type,
+          name: row.name,
+          parentId: toParentId,
+          mime: row.mime,
+          properties: {},
+          forked: false,
+          createdAt: now,
+          updatedAt: now,
+        });
+        if (row.type === "file" && row.currentVersionId) {
+          const version = await ctx.db.get(row.currentVersionId);
+          if (version) {
+            const versionId = await ctx.db.insert("versions", {
+              fileId: copyId,
+              content: version.content,
+              authorUserId: user._id,
+              parentVersionIds: undefined,
+            });
+            await ctx.db.patch(copyId, { currentVersionId: versionId });
+          }
+        }
+        if (row.type === "dir") await copyNode(row._id, copyId);
+      }
+    }
+
+    await copyNode(args.projectId, destId);
+    return destId;
   },
 });
 
@@ -474,10 +715,9 @@ export const transferProjectOwnership = mutation({
     }
 
     const orgId = project.parentId;
-    await assertOrgAdmin(ctx, user._id, orgId);
-
     const org = await ctx.db.get(orgId);
-    if (!org) throw new ConvexError("ORG_NOT_FOUND");
+    if (!org || !isOrgFile(org)) throw new ConvexError("ORG_NOT_FOUND");
+    await assertOrgAdmin(ctx, user._id, orgId);
 
     const newOwnerId = await upsertUserByEmail(ctx, args.newOwnerEmail);
     const newOwner = await ctx.db.get(newOwnerId);
@@ -498,34 +738,28 @@ export const transferProjectOwnership = mutation({
       });
     }
 
-    const orgKey = Object.keys(org.properties).find((k) => k.startsWith("org:"));
-    const updatedProperties = { ...project.properties };
-    if (orgKey) {
-      const emails = (org.properties[orgKey] ?? "")
-        .split(",")
-        .map((e) => e.trim())
-        .filter(Boolean);
-      if (!emails.includes(newOwner.email)) {
-        emails.push(newOwner.email);
-      }
-      await ctx.db.patch(orgId, {
-        properties: {
-          ...org.properties,
-          [orgKey]: emails.join(","),
-        },
-        updatedAt: Date.now(),
-      });
-    }
-
-    await ctx.db.patch(args.projectId, {
+    const newEmail = newOwner.email.trim().toLowerCase();
+    await ctx.db.patch(orgId, {
       properties: {
-        ...updatedProperties,
-        "owner:email": newOwner.email,
+        ...org.properties,
+        owner: newEmail,
       },
       updatedAt: Date.now(),
     });
 
-    return { projectId: args.projectId, newOwnerEmail: newOwner.email };
+    const children = await ctx.db
+      .query("files")
+      .withIndex("by_parent", (q) => q.eq("parentId", orgId))
+      .collect();
+    for (const child of children) {
+      if (child.type !== "dir") continue;
+      await ctx.db.patch(child._id, {
+        properties: { ...child.properties, owner: newEmail },
+        updatedAt: Date.now(),
+      });
+    }
+
+    return { projectId: args.projectId, newOwnerEmail: newEmail };
   },
 });
 
@@ -549,7 +783,10 @@ export const ensurePersonalOrg = mutation({
       type: "dir",
       name: "sample-project",
       parentId: accountId,
-      properties: defaultProjectProperties(user.email),
+      properties: {
+        ...defaultProjectProperties(user.email),
+        kind: KIND_PROJECT,
+      },
       forked: false,
       createdAt: now,
       updatedAt: now,

@@ -26,6 +26,7 @@ export type DiskToCloudOptions = {
   mirrorRoot: string;
   echo: EchoSuppressor;
   getSlugIndex: () => Map<string, ProjectInfo>;
+  getOrgIndex?: () => Map<string, Id<"files">>;
   getPathToFileId: () => Map<string, Id<"files">>;
   getTreeNodes?: () => TreeNode[];
   onPathRemapped?: (
@@ -46,6 +47,7 @@ export class DiskToCloudEngine {
   private readonly mirrorRoot: string;
   private readonly echo: EchoSuppressor;
   private readonly getSlugIndex: () => Map<string, ProjectInfo>;
+  private readonly getOrgIndex?: () => Map<string, Id<"files">>;
   private readonly getPathToFileId: () => Map<string, Id<"files">>;
   private readonly getTreeNodes?: () => TreeNode[];
   private readonly onPathRemapped?: (
@@ -86,6 +88,7 @@ export class DiskToCloudEngine {
     this.mirrorRoot = options.mirrorRoot;
     this.echo = options.echo;
     this.getSlugIndex = options.getSlugIndex;
+    this.getOrgIndex = options.getOrgIndex;
     this.getPathToFileId = options.getPathToFileId;
     this.getTreeNodes = options.getTreeNodes;
     this.onPathRemapped = options.onPathRemapped;
@@ -195,8 +198,60 @@ export class DiskToCloudEngine {
       return;
     }
     if (await this.tryHandleRename(absolutePath)) return;
+    if (await this.tryEnsureProjectRoot(absolutePath)) return;
     if (await this.tryEnsureDirInCloud(absolutePath)) return;
     await this.uploadIfChanged(absolutePath);
+  }
+
+  private async tryEnsureProjectRoot(absolutePath: string): Promise<boolean> {
+    const resolved = normalizeAbsolutePath(absolutePath);
+    let info;
+    try {
+      info = await stat(resolved);
+    } catch {
+      return false;
+    }
+    if (!info.isDirectory()) return false;
+
+    const root = normalizeAbsolutePath(this.mirrorRoot);
+    if (!resolved.startsWith(root + path.sep)) return false;
+    const remainder = resolved.slice(root.length + 1);
+    const segments = remainder.split(path.sep).filter(Boolean);
+    const index = this.getSlugIndex();
+    const orgs = this.getOrgIndex?.() ?? new Map();
+
+    if (segments.length === 1) {
+      const name = segments[0]!;
+      if (index.has(name) || orgs.has(name)) return false;
+      try {
+        await this.client.mutation(api.admin.createProject, { name });
+        console.log(`disk→cloud new personal project ${name}`);
+        return true;
+      } catch (err) {
+        console.error(`disk→cloud create project failed ${resolved}:`, err);
+        return false;
+      }
+    }
+
+    if (segments.length === 2) {
+      const nested = `${segments[0]}/${segments[1]}`;
+      if (index.has(nested)) return false;
+      const orgId = orgs.get(segments[0]!);
+      if (!orgId) return false;
+      try {
+        await this.client.mutation(api.admin.createProject, {
+          orgId,
+          name: segments[1],
+        });
+        console.log(`disk→cloud new org project ${nested}`);
+        return true;
+      } catch (err) {
+        console.error(`disk→cloud create org project failed ${resolved}:`, err);
+        return false;
+      }
+    }
+
+    return false;
   }
 
   private async tryEnsureDirInCloud(absolutePath: string): Promise<boolean> {

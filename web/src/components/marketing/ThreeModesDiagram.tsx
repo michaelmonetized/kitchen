@@ -1,41 +1,40 @@
 const MODES = [
   {
+    n: "01",
     title: "Solo live sync",
     when: "You alone, saving normally",
     flow: "Save → version insert → mirror on other devices",
-    color: "#fffbeb",
-    border: "#d97706",
   },
   {
+    n: "02",
     title: "Async concurrent",
     when: "Two people save without pairing",
     flow: "Two version heads → fork → Pierre Merge",
-    color: "#f5f5f4",
-    border: "#d6d3d1",
   },
   {
+    n: "03",
     title: "Live collab",
-    when: "Pair programming",
+    when: "Pair programming — later",
     flow: "Collab agent + relay → checkpoint → version",
-    color: "#f5f5f4",
-    border: "#d6d3d1",
   },
 ] as const;
 
+/**
+ * Three modes diagram
+ *
+ * Solo, async, pair — the same model, three tempos.
+ *
+ * @returns mode cards
+ */
 export function ThreeModesDiagram() {
   return (
-    <div className="grid gap-4 sm:grid-cols-3">
+    <div className="grid gap-3 sm:grid-cols-3">
       {MODES.map((mode) => (
-        <div
-          key={mode.title}
-          className="rounded-xl border border-border bg-surface p-5 transition-shadow hover:shadow-sm"
-          style={{ borderTopColor: mode.border, borderTopWidth: "3px" }}
-        >
-          <h3 className="text-base font-semibold text-foreground">{mode.title}</h3>
+        <div key={mode.title} className="rounded-sm border border-border bg-surface/60 p-5">
+          <p className="font-mono text-[10px] tracking-[0.22em] text-accent">{mode.n}</p>
+          <h3 className="mt-3 font-serif text-2xl text-foreground">{mode.title}</h3>
           <p className="mt-2 text-sm text-muted">{mode.when}</p>
-          <div className="mt-4 rounded-lg bg-surface-muted px-3 py-2">
-            <p className="font-mono text-xs leading-relaxed text-muted-foreground">{mode.flow}</p>
-          </div>
+          <p className="mt-4 font-mono text-[11px] leading-relaxed text-muted-foreground">{mode.flow}</p>
         </div>
       ))}
     </div>

@@ -1,145 +1,99 @@
 # Kitchen
 
-> **Codename.** Kitchen is a working title for a cloud-native project store. The name will change before any public launch.
+> **Codename.** Working title. The name changes before public launch.
 
 **Your projects live in the cloud. Your editor sees them on disk. There is no git.**
 
-Kitchen is a novel way to **store**, **sync**, **work on**, and **collaborate on** code — four layers, one model:
+Files are rows. Every save inserts a **Version**. Disk at `$HOME/Projects` is a **Mirror**, not the truth.
 
-| Layer | What Kitchen does |
-|-------|-------------------|
-| **Storage** | Files and folders are database rows; every save appends a **Version** |
-| **Sync** | WebSockets push changes in seconds — no push/pull |
-| **Work** | Mirror to `$HOME/Projects`; use nvim, VS Code, Zed, anything |
-| **Collaboration** | Solo sync, async merge, or live pair via **Collab agent** |
+| Layer | What you get |
+|-------|----------------|
+| **Storage** | Files and folders are database rows; saves append history |
+| **Sync** | WebSockets in seconds — no push/pull |
+| **Work** | Personal: `$HOME/Projects/<project>/`. Org: `$HOME/Projects/<org>/<project>/` |
+| **Collaboration** | Solo sync and Pierre merge now. Live pair later |
 
-Save in your editor → history is automatic. Pair with a teammate in different editors → no browser required. When edits diverge → pick lines in a Pierre diff, not conflict markers.
+Web is tree, diff, blame, history, rollback, and ACL. You write code in your editor.
 
-## New here?
-
-**Start with [The Kitchen Way](./docs/the-kitchen-way.md)** — 15-minute onboarding hub for the full mental model.
-
-Then:
-
-1. [Getting Started](./docs/getting-started.md) — six invariants to memorize
-2. [Three Modes of Work](./docs/concepts/three-modes-of-work.md) — solo, fork, pair
-3. [Exercises](./docs/exercises.md) — test your recall
-
-Coming from git? Add [Git Comparison](./docs/concepts/git-comparison.md) early.
-
-## Build the web product
-
-Autonomous agent loop (14 tasks, `./web`):
-
-```bash
-./loop.sh                    # gx agents until shippable
-npm run loop:status          # inspect task progress
-```
-
-Tasks: [tasks/README.md](./tasks/README.md). Agent guide: [AGENTS.md](./AGENTS.md).
+Language: [CONTEXT.md](./CONTEXT.md). Code is the source of truth. Do not grow a second docs site.
 
 ## Try it
 
-**[kitchen-gilt-nine.vercel.app](https://kitchen-gilt-nine.vercel.app)** — web beta (Clerk dev instance, Convex production).
-
-Sign up, create a project, edit a file, and watch live sync across tabs.
-
-**Mirror client** (local editor sync):
+**[kitchen-gilt-nine.vercel.app](https://kitchen-gilt-nine.vercel.app)** — web beta (Clerk dev, Convex production).
 
 ```bash
-npm install && npm run build -w @kitchen/mirror-client && npm run login -w @kitchen/mirror-client && npm run mirror
+npm install && npm run build -w @kitchen/mirror-client
+npx kitchen auth
+npm run mirror
 ```
-
-**Kitchen CLI** (agent/human history + auth):
 
 ```bash
 npm run build:cli
-npx kitchen auth                              # browser OAuth → ~/.kitchen/auth.json
-npx kitchen changes src/index.ts --limit 10   # version history JSON
+npx kitchen changes src/index.ts --limit 10
 ```
 
 ```bash
-cd web && npm run ship          # Convex prod + Vercel prod + smoke
+cd web && npm run ship
 SMOKE_BASE_URL=https://kitchen-gilt-nine.vercel.app node web/scripts/smoke.mjs
-node scripts/mirror-smoke.mjs   # bidirectional mirror proof
+node scripts/mirror-smoke.mjs
 ```
+
+Vision and mission live on the site: `/vision`, `/mission`.
 
 ## Status
 
-**Web beta shipped.** Tasks 001–014 complete in `./web` (Next.js + Convex + Clerk). Collab proof in `packages/`:
+### Finished
+
+- Clerk sign-in; username onboarding (`/app/onboarding`, `/app/account`); 301s on rename
+- File tree; Pierre diff / blame / ACL / history / rollback (not a textarea editor)
+- Fork merge UI; Convex live sync; landing + Vercel
+- Mirror client: cloud ↔ disk, tree moves, offline queue
+- `npx kitchen auth` / `npx kitchen changes`
+- Public browse `/discover` and `/[username]/[project]`
+- `.kitchen/docs` agent kit in mirrored projects
+- Collab relay packages (spike only — not v0)
+
+### Done in code (push Convex + Vercel to ship)
+
+1. **Parent tree** — Org parents to the User root. `createProject` with no orgId is personal; with orgId is under the Org.
+2. **Owner / Manager** — Org Project owner is the Org creator. Creator of the Project is Manager until they leave the Org or Owner revokes Manager. Access does not follow a leftover `owner` email on the Project after firing.
+3. **FOSS fork** — `forkProject` copies a public Project into the current User. Button on `/[username]/[project]`.
+4. **Public ACL on core queries** — tree/content/history allow anonymous `role:public: read`.
+5. **Nested Mirror** — disk path `org/project` or `project`. mkdir at the right level creates a Project.
+6. **Web new project** — personal create on the Projects page; org create in Settings.
+7. **Tree-move rules** — reparent out of an Org is Owner/admin only.
+8. **Username reclaim** — taking a slug drops redirects from that slug.
+9. **Seed** — `internal.seed.demo`: Alice personal `notes`, Org `acme`/`billing` (Bob manager), public `flakebed` with hidden `.env`.
+
+### Launch (do not skip)
+
+Folded from the old GTM grill. Public launch is **not** item 3.
+
+10. **No Product Hunt / Show HN / Indie Hackers / paid push** until this 60-second demo is true: Mirror running; save in a local editor on the nested path; web shows a new Version in history/blame — not a textarea. Hero copy matches that demo.
+11. **Hero stays honest.** Never claim browser editing as the primary path. "No git" means no add/commit/push/pull/rebase — history and merge stay.
+
+Live pair (Collab agent + checkpoint) is after this list.
+
+## For agents
+
+Read [CONTEXT.md](./CONTEXT.md) first. Use those words. Do not resurrect deleted docs, ADRs, plans, or `tasks/`.
+
+Invariants:
+
+1. Files are rows — User root, Org, and Project are `dir` files
+2. Versions are insert-only — no upsert on content
+3. Mirror is a view — web talks to the Sync Store directly
+4. Sync is live
+5. Merge is human — Pierre line-pick
+6. Collab is protocol, not a fourth table
+
+Product code: `./web` (Convex + Next). Mirror: `packages/mirror-client`. CLI: `packages/kitchen-cli`.
+
+## Develop
 
 ```bash
 npm install
-npm run spike:pair   # two agents, one relay, editor-agnostic disk sync
+npm run setup:env
+cd web && npx convex dev          # terminal 1
+cd web && npm run dev             # terminal 2 — http://localhost:3000
 ```
-
-## Quick links
-
-| Doc | What you'll learn |
-|-----|-------------------|
-| [VISION.md](./VISION.md) | Why Kitchen exists — storage, sync, work, collaboration |
-| [The Kitchen Way](./docs/the-kitchen-way.md) | **Best start for new users** |
-| [GLOSSARY.md](./GLOSSARY.md) | Canonical terms |
-| [Quick Reference](./docs/reference/quick-reference.md) | One-page cheat sheet |
-| [Lesson 0001](./lessons/0001-four-layers-and-three-modes.html) | Browser intro + quiz |
-| [Cheat sheet (print)](./reference/three-modes.html) | Four layers, three modes |
-| [Introduction](./docs/introduction.md) | Problem statement |
-| [Getting Started](./docs/getting-started.md) | Invariants |
-
-Full curriculum: [docs/README.md](./docs/README.md).
-
-## Documentation map
-
-### Foundations
-
-- [The Kitchen Way](./docs/the-kitchen-way.md) — onboarding hub
-- [Three Modes of Work](./docs/concepts/three-modes-of-work.md) — solo, fork, pair
-- [Storage and Sync](./docs/concepts/storage-and-sync.md) — rows, mirror, WebSockets
-
-### Concepts
-
-- [Files and Versions](./docs/concepts/files-and-versions.md) — insert-only versioning
-- [Orgs and Roles](./docs/concepts/orgs-and-roles.md) — tenancy
-- [Sync Model](./docs/concepts/sync-model.md) — live sync
-- [Live Collaboration](./docs/concepts/live-collaboration.md) — pair sessions
-- [Git Comparison](./docs/concepts/git-comparison.md) — from git to Kitchen
-- [Permissions](./docs/concepts/permissions.md) — ACL flow
-- [Schema](./docs/concepts/schema.md) — implementation contract
-
-### Architecture
-
-- [Overview](./docs/architecture/overview.md) — system diagram
-- [Data Model](./docs/architecture/data-model.md) — users, roles, files
-- [Versioning](./docs/architecture/versioning.md) — forks, pointers, merge
-- [Live Collaboration](./docs/architecture/live-collaboration.md) — collab relay
-
-### Clients
-
-- [Overview](./docs/clients/overview.md) — desktop, web, mobile
-- [Desktop Sync](./docs/clients/desktop-sync.md) — mirror driver
-- [Collab Agent](./docs/clients/collab-agent.md) — editor-agnostic pairing
-- [Web and Mobile](./docs/clients/web-and-mobile.md)
-
-### Guides (stories)
-
-- [Solo Workday](./docs/guides/solo-workday-walkthrough.md) — one dev, two machines
-- [Pair Programming](./docs/guides/pair-programming-walkthrough.md) — nvim + VS Code
-- [Concurrent Edit](./docs/guides/concurrent-edit-walkthrough.md) — fork + Pierre Merge
-- [New Teammate](./docs/guides/new-teammate-walkthrough.md) — no clone
-
-### Practice
-
-- [Exercises](./docs/exercises.md) — retrieval practice
-- [FAQ](./docs/faq.md) — misconceptions
-
-### Plans
-
-Implementation plans: [`plans/`](./plans/README.md).
-
-## The idea in one paragraph
-
-What if code was no longer stored as files on disk at the source of truth? What if your project's tree lived in the cloud as database entries, versioned automatically on every change, synced live to any machine you're logged into? Your disk would be a mirror — like Google Drive for code — so existing editors keep working. Solo work is live sync. Accidental concurrent saves create parallel versions you merge by picking lines. Pair programming uses a background Collab agent per machine, so nvim and VS Code pair without plugins. Voice stays on Discord. That's Kitchen.
-
-## Source
-
-Kitchen descends from the concept note *A New Way To Code* (Michael Hurley, Second Brain vault, 2026).

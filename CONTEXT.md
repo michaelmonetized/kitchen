@@ -1,137 +1,129 @@
-# Kitchen — Shared Domain Language
+# Kitchen
 
-This document is the canonical vocabulary for Kitchen. All docs, issues, and code should use these terms. See [[GLOSSARY.md]] for tight definitions.
+Kitchen is a cloud project store: **File**s are rows, **Version**s are insert-only, the local disk is a **Mirror**. There is no git ceremony.
 
-## What Kitchen is
+## Language
 
-Kitchen is **version control with ACL first** — insert-only history, role-based access, human merge when edits diverge. The cloud Sync Store and local mirror are how that model reaches your editor; live collab is why the stack needs to exist, not generic file hosting.
+### Core
 
-**Files are database rows**, not filesystem objects. Your machine sees a familiar tree at `$HOME/Projects`, but that tree is a **mirror** of the Sync Store — maintained in realtime over WebSockets.
+**Kitchen**:
+The codename for this project store. Not the final product name.
+_Avoid_: The app, the platform, cloud IDE
 
-**Web client** is not an editor: tree view, Pierre split diffs, per-line blame, version history, rollback, and file-level ACL. **Editing** happens in local tools via the mirror. **No product AI** — review prompts go to the user's harness via `.kitchen/docs/` + `npx kitchen changes`. Human auth: `npx kitchen auth` → `~/.kitchen/auth.json`. Agents on private paths fail closed; human runs auth first. **Account** = immutable **email** + changeable **username** (`/onboarding` → `/account/`). Placeholder `gmail.com-mostlyalice` nudges rename. **301s** on username change (VCS link hygiene). **Project** = top-level `~/Projects`; URLs `username/project`. ([ADR 0010](docs/adr/0010-project-ownership-and-scope.md), [0013](docs/adr/0013-project-namespace-and-urls.md), [0014](docs/adr/0014-username-onboarding-and-redirects.md))
+**No git**:
+Kitchen tracks mutations as insert-only **Version** rows on every save. History and merge remain; `add` / `commit` / `push` / `pull` / `rebase` do not.
+_Avoid_: No version control, no history, git killer
 
-**Offline** — same as Notion on your phone: save locally, queue inserts, flush on reconnect; conflicts merge in web.
+**Sync Store**:
+The authoritative cloud backend that persists users, roles, files, and versions and broadcasts changes over WebSockets.
+_Avoid_: Database, backend, Convex (unless naming the reference implementation)
 
-**Blame** is per-version attribution (`authorUserId` on each insert) — not git commit blame. Tom's save is Tom's version; your save after is yours.
+**File**:
+A Sync Store row: a directory (`type: dir`) or leaf content (`type: file`). A User root, an Org, and a Project are `dir` files. When talking about the OS, say **local file** or **mirrored path**.
+_Avoid_: Blob, document, node
 
-There is no git — meaning no `add` / `commit` / `push` / `pull` / `rebase` loop. Mutations are tracked automatically: every save creates a new **Version** row. No branches or pull requests in the git sense. Collaboration is live sync plus human-driven **Pierre Merge** when versions diverge.
+**Version**:
+An append-only row of a File's bytes at one instant. Saving inserts. Concurrent edits produce parallel versions.
+_Avoid_: Commit, snapshot, revision
 
-## Top-level architecture
+**Insert-only versioning**:
+File content changes always insert a new Version. Upsert of version content is forbidden.
+_Avoid_: Save, update (say "insert a version")
 
-Kitchen deliberately limits itself to three concerns:
+**Version author**:
+The `authorUserId` on a Version — who inserted those bytes. Pierre blame maps lines to version authors.
+_Avoid_: Commit author, file owner (as the blame source)
 
-| Entity | Responsibility |
-|--------|----------------|
-| **User** | Identity, authentication, org membership |
-| **Role** | Named permission bundles scoped to an org or project |
-| **File** | Every piece of content — source text, directories, binaries |
+### Tree
 
-Nothing else is a first-class entity. Orgs and projects are **files of type `dir`** with specific parent rules.
+**User**:
+An authenticated person. Their root File is a parentless `dir` that holds their Orgs and personal Projects. One word for the person and that root.
+_Avoid_: Account, member (as the entity name)
 
-## Entity hierarchy
+**Org**:
+A `dir` File under a User. Optional. Contains only Projects. On disk it is a real folder: `$HOME/Projects/<org>/`.
+_Avoid_: Team, workspace, account
 
-```
-User
- └── belongs to → Org (via Role assignment)
+**Project**:
+A `dir` File under a User (personal) or under an Org. The codebase. Names are unique among siblings — two Orgs may both contain `billing`; a User cannot have a personal Project and an Org with the same name.
+_Avoid_: Repo, repository, codebase
 
-File (type: dir, no parent)     → Org root
- └── File (type: dir, org parent) → Project root
-      └── File (type: file | dir) → Project contents
-           └── Version (append-only rows per file)
-```
+**Owner**:
+The User who holds a Project. A personal Project is owned by the User who parents it. An Org Project is owned by the User who created the Org — not by the User who created the Project. If Bob creates `billing` in Alice's Org `acme`, Alice is the Owner of `billing`.
+_Avoid_: Super-owner (same person as the Org creator), first admin
 
-### Org
+**Manager**:
+The User who created an Org Project. They write and do day-to-day admin on that Project (files, ACL, invites) until they leave the Org or the Owner revokes Manager. They cannot change Owner, reparent the Project out of the Org, or delete the Org. Bob is Manager of `billing` until he leaves `acme` or Alice pulls him off it; then he has nothing on it.
+_Avoid_: Owner, admin (a Role you can grant to anyone)
 
-An org is a `dir` file with **no parent**. It is the tenancy boundary for roles, billing (future), and member access.
+**Mirror**:
+The local filesystem projection at `$HOME/Projects`. Personal Project: `$HOME/Projects/<project>/`. Org Project: `$HOME/Projects/<org>/<project>/`.
+_Avoid_: Clone, checkout, working copy, sync folder
 
-### Project
+**Mirror client**:
+The desktop process that keeps the Mirror and the Sync Store in sync both ways.
+_Avoid_: Sync daemon, desktop app (when meaning an IDE)
 
-A project is a `dir` file whose **only parent** is an org. All code, assets, and nested directories live under a project root.
+**Tree move**:
+A change to a File's `parentId` and/or `name` — not a Version insert. Moving a Project into an Org is a tree move on disk and in the Sync Store.
+_Avoid_: Move commit, git mv, rename version
 
-### File
+**Soft delete**:
+`properties.deleted = "true"` on a File. The row and its Versions remain. Tree walks skip it. Retention is infinite.
+_Avoid_: Hard delete, purge, trash (as an entity)
 
-A file row represents either:
+### Access
 
-- **`dir`** — a directory (org, project, or nested folder)
-- **`file`** — a leaf: source code, config, image, compiled binary, any mime type
+**Role**:
+A named permission bundle on an Org. Files grant `read` or `write` via `role:{name}` properties. Roles do not outrank the Owner.
+_Avoid_: Group, ACL entry, policy
 
-Every file carries:
+**Public ACL**:
+`role:public: read` lets anyone read that File's tree, content, and version history. A child `role:public: deny` hides that node from the public tree.
+_Avoid_: Public write, redacted-but-listed secrets
 
-- `mime` — MIME type (e.g. `text/typescript`, `application/octet-stream`)
-- `name` — display name / path segment
-- `parent` — reference to parent `dir` file (except org roots)
-- Properties — key-value metadata (permissions, org tags, etc.)
+**FOSS fork**:
+A copy of a public Project's visible files into the forking User as a personal Project. The forker owns inserts from that snapshot forward. There is no pull request.
+_Avoid_: Pull request, git fork
 
-### Version
+**Web client**:
+Browser surface for tree, Pierre diff/blame, version history, rollback, merge, and ACL. Not a code editor.
+_Avoid_: Web IDE, cloud editor, textarea editor (as the product)
 
-Versions are **append-only rows** tied to a file. There is no upsert. Saving always inserts. Concurrent editors produce parallel version rows distinguished by `_creationTime`.
+**Kitchen CLI**:
+`npx kitchen auth` (interactive login) and `npx kitchen changes <path>` (version history). Agents on private paths fail closed until a human has authed.
+_Avoid_: Kitchen MCP, paste-token auth, in-app summarize
 
-The "current" version of a file is a **pointer** (latest by policy, or explicitly selected after merge) — not an overwrite.
+**Agent discovery kit**:
+`.kitchen/docs/` inside a mirrored Project — enough for a coding harness to notice Kitchen and call the CLI. Not a product LLM.
+_Avoid_: Kitchen AI, summarize feature, copilot (as a Kitchen feature)
 
-## Permission model
+### Sync and merge
 
-Permissions attach to files as properties, not as separate ACL tables.
+**Live sync**:
+Realtime propagation of durable File and Version changes to connected clients over WebSockets.
+_Avoid_: Polling, pull, fetch latest
 
-```
-org:acme|[alice,bob]          # org membership hint on a file
-role:editor:write             # role grants write
-role:viewer:read              # role grants read
-```
+**Offline queue**:
+Local saves while disconnected, flushed on reconnect. Divergence becomes a fork, then Pierre Merge.
+_Avoid_: Fail-closed offline, auto-merge on reconnect
 
-Org owners and admins:
+**Pierre Merge**:
+A human line-pick between two Versions that inserts a new Version.
+_Avoid_: Auto-merge, conflict resolution (unless naming the UX step)
 
-- Create roles within orgs and projects they control
-- Assign users to roles
-- Transfer ownership to any user or org
+**Live collab**:
+Simultaneous editing of one File in an ephemeral session until a Checkpoint inserts a Version. Not v0. Distinct from live sync.
+_Avoid_: Realtime sync (when you mean durable propagation)
 
-Role definitions live in a **role table** scoped to the org. Files reference roles by name in their property set.
+**Collab session**:
+Ephemeral room on one File. Not a Sync Store table.
+_Avoid_: Room table, chat channel, fourth entity
 
-## Sync Store
+**Checkpoint**:
+The collab session inserts a Version. Ephemeral ops become durable.
+_Avoid_: Autosave (when you mean a solo Mirror save), commit
 
-The Sync Store is the authoritative cloud backend. It:
-
-- Persists users, roles, files, and versions
-- Pushes mutations to all connected clients via WebSockets
-- Accepts inserts from any authorized client
-
-The backend technology is **not prescribed**. Convex is a reference implementation (live queries, WebSockets). Kitchen's contract is behavioral: realtime, mutable, insert-only versions.
-
-## Mirror
-
-The Mirror is the local filesystem projection at `$HOME/Projects`. Desktop clients:
-
-1. Subscribe to project file trees via WebSocket
-2. Write incoming versions to the local path
-3. Watch local changes and insert new versions upstream
-
-The mirror is a **view**, not the source of truth.
-
-**Tree moves** change a File row's `parentId` / `name` in the Sync Store. The mirror client diffs the subscribed file tree against `$HOME/Projects` to apply renames on disk or upstream from local `mv` events.
-
-## Pierre Merge
-
-When two versions of the same file exist, Kitchen does not auto-merge. A **Pierre diff view** lets a human pick lines from two versions side-by-side and insert a new merged version.
-
-Kitchen should use Pierre diff and tree primitives where possible. Fork only if first-principles constraints require it.
-
-## Live collaboration
-
-**Live sync** propagates durable changes — checkpoints and solo saves — to all clients over WebSockets within seconds. **Live collab** is different: multiple users edit one file in a shared ephemeral session with sub-operation latency until a checkpoint inserts a **Version**.
-
-- **Collab session** — ephemeral room on one **File**; participants need `write` via org **Role**, not a separate collab permission entity.
-- **Checkpoint rule** — only `versions.insert` durably changes file bytes; session ops are ephemeral until checkpoint.
-- **Editor-agnostic pair (v0)** — each machine runs a **Collab agent** that watches the mirror file. Teammate A uses Neovim; teammate B uses VS Code — no Kitchen plugins required; autowrite/autosave recommended for low latency.
-- **Communication out of scope** — voice, video, and text chat (Meet, Discord, phone) are external; Kitchen syncs file bytes only.
-- **Optional Collab adapters** — plugins add in-editor cursors later; they are not the pairing mechanism.
-- **Fork compatibility** — external save during active session → session goes stale or ends; **Pierre Merge** still resolves multi-head.
-- **Not a fourth entity** — sessions live in collab relay memory; implementation detail, not a `files` table.
-
-## Explicit non-goals (v0)
-
-- Git compatibility or import/export as a primary workflow
-- Automatic three-way merge without human line selection
-- Branching and release trains
-- Commit messages and signed commits
-- Built-in voice, video, or text chat
-- Terminal sharing (shared live shell) — each dev runs their own terminal
-- Required per-editor plugins for pair programming — v0 uses **Collab agent** only
+**Collab agent**:
+Per-machine bridge between the Mirror file and the collab relay. Editor-agnostic. Not v0.
+_Avoid_: Sync daemon (solo), IDE plugin (required)

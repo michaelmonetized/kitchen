@@ -3,4 +3,4 @@ packages/*/dist/
 .DS_Store
 .kitchen-loop/
 web/.env
-web/.env.local
+web/.env.local.clerk/

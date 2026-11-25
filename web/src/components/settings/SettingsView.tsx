@@ -1,8 +1,10 @@
 "use client";
 
-import { useQuery } from "convex/react";
+import { useMutation, useQuery } from "convex/react";
 import { useState } from "react";
 import type { Id } from "../../../convex/_generated/dataModel";
+import { getErrorMessage } from "@/lib/errors";
+import { slugify } from "@/lib/slugify";
 import { api } from "../../../convex/_generated/api";
 import { MembersTab } from "./MembersTab";
 import { OrganizationTab } from "./OrganizationTab";
@@ -17,12 +19,7 @@ export function SettingsView() {
 
   if (orgs === undefined) return <p className="text-muted">Loading settings…</p>;
   if (orgs.length === 0) {
-    return (
-      <div className="rounded-lg border border-stone-200 bg-white p-8 text-center">
-        <h2 className="text-lg font-medium text-stone-900">Access denied</h2>
-        <p className="mt-2 text-sm text-stone-500">You are not a member of any organization.</p>
-      </div>
-    );
+    return <EmptyOrgCreate />;
   }
 
   const activeOrgId = selectedOrgId ?? orgs[0].org._id;
@@ -108,4 +105,61 @@ function OrgPanel({
     roles: <RolesTab context={context} isAdmin={isAdmin} orgId={orgId} />,
   };
   return panels[tab];
+}
+
+function EmptyOrgCreate() {
+  const createOrg = useMutation(api.admin.createOrg);
+  const [name, setName] = useState("");
+  const [slug, setSlug] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    try {
+      await createOrg({ name, slug: slug || slugify(name) });
+    } catch (err) {
+      setError(getErrorMessage(err, "Could not create org"));
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-stone-200 bg-white p-8">
+      <h2 className="text-lg font-medium text-stone-900">No organizations yet</h2>
+      <p className="mt-2 text-sm text-stone-500">
+        Create an org. You own it and every project under it. Personal projects live on the
+        Projects page.
+      </p>
+      <form onSubmit={handleSubmit} className="mt-6 flex flex-wrap items-end gap-3">
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-stone-600">Name</span>
+          <input
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              if (!slug) setSlug(slugify(e.target.value));
+            }}
+            required
+            className="rounded-md border border-stone-300 px-3 py-2"
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-sm">
+          <span className="text-stone-600">Folder name</span>
+          <input
+            value={slug}
+            onChange={(e) => setSlug(e.target.value)}
+            placeholder="acme"
+            className="rounded-md border border-stone-300 px-3 py-2 font-mono"
+          />
+        </label>
+        <button
+          type="submit"
+          className="rounded-md bg-stone-900 px-4 py-2 text-sm font-medium text-white hover:bg-stone-800"
+        >
+          Create org
+        </button>
+      </form>
+      {error && <p className="mt-3 text-sm text-red-700">{error}</p>}
+    </div>
+  );
 }

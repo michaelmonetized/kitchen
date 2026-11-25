@@ -57,7 +57,7 @@ $HOME/Projects/
 │       └── index.ts
 ```
 
-Slugs are `{orgSlug}-{projectSlug}` to avoid collisions across orgs.
+Today slugs are `{orgSlug}-{projectSlug}` at the top level. Nested org folders (`$HOME/Projects/<org>/<project>/`) are remaining work — see the root README.
 
 ## Agent discovery kit (`.kitchen/docs`)
 
@@ -76,8 +76,6 @@ Verify after a mirror sync:
 ls $HOME/Projects/<project>/.kitchen/docs/AGENTS.md
 npm run verify:agent-discovery -w @kitchen/mirror-client
 ```
-
-See [`docs/clients/agent-discovery.md`](../../docs/clients/agent-discovery.md).
 
 ## Dev workflow
 
@@ -138,8 +136,6 @@ If the cloud head moved while offline, flush returns `forked: true` — Fork pol
 npm run verify:offline-queue -w @kitchen/mirror-client
 ```
 
-See [ADR 0006](../../docs/adr/0006-offline-save-until-reconnect.md).
-
 ## Scripts
 
 | Command | Description |
@@ -152,4 +148,4 @@ See [ADR 0006](../../docs/adr/0006-offline-save-until-reconnect.md).
 
 ## Echo suppression
 
-Cloud→disk writes mark the path for ~500ms so `@parcel/watcher` does not immediately call `versions.insert` again. See [`docs/clients/desktop-sync.md`](../../docs/clients/desktop-sync.md).
+Cloud→disk writes mark the path for ~500ms so `@parcel/watcher` does not immediately call `versions.insert` again.

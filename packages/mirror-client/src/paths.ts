@@ -15,13 +15,14 @@ export type ProjectInfo = {
   projectId: Id<"files">;
   slug: string;
   name: string;
+  orgId?: Id<"files">;
+  orgSlug?: string;
 };
 
 export function projectSlug(name: string, orgName?: string): string {
   const base = slugify(name);
   if (!orgName) return base;
-  const org = slugify(orgName);
-  return `${org}-${base}`;
+  return `${slugify(orgName)}/${base}`;
 }
 
 export function buildRelativePath(
@@ -83,15 +84,25 @@ export function parseMirrorPath(
   if (!normalized.startsWith(normalizedRoot + path.sep)) return null;
 
   const remainder = normalized.slice(normalizedRoot.length + 1);
-  const segments = remainder.split(path.sep);
-  const slug = segments[0];
-  if (!slug) return null;
+  const segments = remainder.split(path.sep).filter(Boolean);
+  if (segments.length === 0) return null;
 
-  const project = slugToProject.get(slug);
+  if (segments.length >= 2) {
+    const nested = `${segments[0]}/${segments[1]}`;
+    const nestedProject = slugToProject.get(nested);
+    if (nestedProject) {
+      return {
+        project: nestedProject,
+        relativePath: segments.slice(2).join(path.sep),
+      };
+    }
+  }
+
+  const project = slugToProject.get(segments[0]!);
   if (!project) return null;
 
-  const relativePath = segments.slice(1).join(path.sep);
-  if (!relativePath) return null;
-
-  return { project, relativePath };
+  return {
+    project,
+    relativePath: segments.slice(1).join(path.sep),
+  };
 }

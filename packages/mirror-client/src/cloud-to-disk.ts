@@ -9,10 +9,10 @@ import { notifyFork } from "./notify.js";
 import {
   buildRelativePath,
   mirrorPath,
-  projectSlug,
   type ProjectInfo,
   type TreeNode,
 } from "./paths.js";
+import { slugify } from "./slugify.js";
 import type { Id } from "./types.js";
 
 type Unsubscribe = () => void;
@@ -62,6 +62,7 @@ export class CloudToDiskEngine {
 
   private readonly projects = new Map<Id<"files">, ProjectInfo>();
   private readonly slugToProject = new Map<string, ProjectInfo>();
+  private readonly orgFolders = new Map<string, Id<"files">>();
   private readonly nodes = new Map<Id<"files">, TreeNode>();
   private readonly childUnsubs = new Map<Id<"files">, Unsubscribe>();
   private readonly fileSubscriptions = new Map<Id<"files">, Unsubscribe>();
@@ -70,6 +71,7 @@ export class CloudToDiskEngine {
   private readonly fileIdToProject = new Map<Id<"files">, Id<"files">>();
   private readonly forkNotified = new Set<Id<"files">>();
   private projectsUnsub: Unsubscribe | null = null;
+  private orgsUnsub: Unsubscribe | null = null;
 
   constructor(options: CloudToDiskOptions) {
     this.client = options.client;
@@ -86,6 +88,10 @@ export class CloudToDiskEngine {
     return this.slugToProject;
   }
 
+  get orgIndex(): Map<string, Id<"files">> {
+    return this.orgFolders;
+  }
+
   get treeNodes(): TreeNode[] {
     return [...this.nodes.values()];
   }
@@ -98,11 +104,20 @@ export class CloudToDiskEngine {
         void this.syncProjects(rows ?? []);
       },
     );
+    this.orgsUnsub = this.client.onUpdate(
+      api.admin.listOrgsForUser,
+      {},
+      (rows) => {
+        void this.syncOrgs(rows ?? []);
+      },
+    );
   }
 
   stop(): void {
     this.projectsUnsub?.();
     this.projectsUnsub = null;
+    this.orgsUnsub?.();
+    this.orgsUnsub = null;
     for (const unsub of this.childUnsubs.values()) unsub();
     this.childUnsubs.clear();
     for (const unsub of this.fileSubscriptions.values()) unsub();
@@ -110,9 +125,21 @@ export class CloudToDiskEngine {
     this.nodes.clear();
   }
 
+  private async syncOrgs(
+    rows: { org: { _id: Id<"files">; name: string } }[],
+  ): Promise<void> {
+    for (const row of rows) {
+      const slug = slugify(row.org.name);
+      this.orgFolders.set(slug, row.org._id);
+      const dir = path.join(this.mirrorRoot, slug);
+      this.echo.mark(dir);
+      await mkdir(dir, { recursive: true });
+    }
+  }
+
   private async syncProjects(
     rows: {
-      org: { name: string } | null;
+      org: { _id: Id<"files">; name: string } | null;
       project: { _id: Id<"files">; name: string };
       mirrorName?: string;
     }[],
@@ -122,11 +149,15 @@ export class CloudToDiskEngine {
     for (const row of rows) {
       const projectId = row.project._id;
       seen.add(projectId);
-      const slug = row.mirrorName ?? row.project.name;
+      const slug =
+        row.mirrorName ??
+        (row.org ? `${row.org.name}/${row.project.name}` : row.project.name);
       const info: ProjectInfo = {
         projectId,
         slug,
         name: row.project.name,
+        orgId: row.org?._id,
+        orgSlug: row.org ? slugify(row.org.name) : undefined,
       };
 
       this.projects.set(projectId, info);

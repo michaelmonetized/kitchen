@@ -1,8 +1,18 @@
 import { mutation } from "./_generated/server";
 import { v } from "convex/values";
+import { ConvexError } from "convex/values";
 import { assertCanWrite, hasAdmin } from "./lib/authz";
 import { assertValidParent } from "./lib/invariants";
 import { requireUser } from "./lib/session";
+import {
+  KIND_PROJECT,
+  assertSiblingNameFree,
+  isOrgFile,
+  isProjectFile,
+  isUserRoot,
+  ownerEmailOf,
+  resolveTenancy,
+} from "./lib/tree";
 
 export const insert = mutation({
   args: {
@@ -66,6 +76,41 @@ export const updateMetadata = mutation({
     if (args.parentId !== undefined) {
       const parent = await ctx.db.get(args.parentId);
       assertValidParent(file.type, args.parentId, parent);
+      if (!parent) throw new ConvexError("NOT_FOUND");
+
+      const currentParent = file.parentId ? await ctx.db.get(file.parentId) : null;
+      const movingProject = isProjectFile(file, currentParent);
+      const destIsOrg = isOrgFile(parent);
+      const destIsUser = isUserRoot(parent);
+
+      if (movingProject && (destIsOrg || destIsUser)) {
+        const from = await resolveTenancy(ctx, args.fileId);
+        if (from.org) {
+          if (!(await hasAdmin(ctx, user._id, from.org._id))) {
+            throw new ConvexError("FORBIDDEN");
+          }
+        }
+        if (destIsOrg && !(await hasAdmin(ctx, user._id, parent._id))) {
+          throw new ConvexError("FORBIDDEN");
+        }
+        await assertSiblingNameFree(ctx, args.parentId, args.name ?? file.name, args.fileId);
+        const nextProps: Record<string, string> = {
+          ...(args.properties ?? file.properties),
+          kind: KIND_PROJECT,
+        };
+        if (destIsOrg) {
+          const orgOwner = ownerEmailOf(parent);
+          if (orgOwner) nextProps.owner = orgOwner;
+        } else {
+          const userOwner = ownerEmailOf(parent);
+          if (userOwner) nextProps.owner = userOwner;
+          delete nextProps.manager;
+        }
+        patch.properties = nextProps;
+      } else {
+        await assertCanWrite(ctx, user._id, args.parentId);
+      }
+
       patch.parentId = args.parentId;
     }
 

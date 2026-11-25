@@ -1,45 +1,18 @@
-import type { Doc, Id } from "../_generated/dataModel";
+import type { Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { ConvexError } from "convex/values";
+import { isAccountFile, isLegacyOrgFile } from "./account";
 import {
-  findOrgIdForProject,
-  isAccountFile,
-  isLegacyOrgFile,
-  projectRootFromChain,
-} from "./account";
+  getAncestorChain,
+  isOrgFile,
+  isUserRoot,
+  managerEmailOf,
+  mergeProperties,
+  ownerEmailOf,
+  resolveTenancy,
+} from "./tree";
 
 type Ctx = QueryCtx | MutationCtx;
-
-async function getAncestorChain(ctx: Ctx, fileId: Id<"files">) {
-  const chain: Doc<"files">[] = [];
-  let current = await ctx.db.get(fileId);
-  while (current) {
-    chain.push(current);
-    if (current.parentId === undefined) break;
-    current = await ctx.db.get(current.parentId);
-  }
-  return chain;
-}
-
-function mergeProperties(chain: Doc<"files">[]): Record<string, string> {
-  const merged: Record<string, string> = {};
-  for (const file of [...chain].reverse()) {
-    Object.assign(merged, file.properties);
-  }
-  return merged;
-}
-
-export async function getOrgId(ctx: Ctx, fileId: Id<"files">): Promise<Id<"files">> {
-  const chain = await getAncestorChain(ctx, fileId);
-  const project = projectRootFromChain(chain);
-  if (project) {
-    const orgFromProject = await findOrgIdForProject(ctx, project);
-    if (orgFromProject) return orgFromProject;
-  }
-  const org = chain.find((f) => isLegacyOrgFile(f));
-  if (!org) throw new ConvexError("ORG_NOT_FOUND");
-  return org._id;
-}
 
 async function userRoleNames(
   ctx: Ctx,
@@ -82,8 +55,10 @@ function hasGrant(
   return false;
 }
 
-function ownerEmail(props: Record<string, string>): string | undefined {
-  return props.owner?.trim().toLowerCase();
+export async function getOrgId(ctx: Ctx, fileId: Id<"files">): Promise<Id<"files">> {
+  const { org } = await resolveTenancy(ctx, fileId);
+  if (!org) throw new ConvexError("ORG_NOT_FOUND");
+  return org._id;
 }
 
 /** Anonymous read when merged properties grant `role:public: read` (not `deny`). */
@@ -98,36 +73,69 @@ export async function canReadAnonymous(
   return props["role:public"] === "read";
 }
 
+export async function isOrgOwner(
+  ctx: Ctx,
+  userId: Id<"users">,
+  orgId: Id<"files">,
+): Promise<boolean> {
+  const [user, org] = await Promise.all([ctx.db.get(userId), ctx.db.get(orgId)]);
+  if (!user || !org || !isOrgFile(org)) return false;
+  return ownerEmailOf(org) === user.email.trim().toLowerCase();
+}
+
+export async function hasAdmin(
+  ctx: Ctx,
+  userId: Id<"users">,
+  orgId: Id<"files">,
+): Promise<boolean> {
+  if (await isOrgOwner(ctx, userId, orgId)) return true;
+
+  const assignments = await ctx.db
+    .query("user_roles")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .collect();
+
+  for (const assignment of assignments) {
+    const role = await ctx.db.get(assignment.roleId);
+    if (!role || role.orgFileId !== orgId) continue;
+    if (role.permissions.includes("admin")) return true;
+  }
+  return false;
+}
+
+function emailOf(
+  user: { email: string } | null,
+): string | null {
+  return user ? user.email.trim().toLowerCase() : null;
+}
+
 export async function canRead(
   ctx: Ctx,
   userId: Id<"users">,
   fileId: Id<"files">,
 ): Promise<boolean> {
-  const chain = await getAncestorChain(ctx, fileId);
-  if (chain.length === 0) return false;
-
   const user = await ctx.db.get(userId);
   if (!user) return false;
+  const email = emailOf(user)!;
+  const { chain, org, project, userRoot } = await resolveTenancy(ctx, fileId);
+  if (chain.length === 0) return false;
 
-  const props = mergeProperties(chain);
-  const owner = ownerEmail(props);
-  if (owner && owner === user.email.trim().toLowerCase()) return true;
-
-  const project = projectRootFromChain(chain);
-  const projectId = project?._id;
-
-  try {
-    const orgId = await getOrgId(ctx, fileId);
-    if (await hasAdmin(ctx, userId, orgId)) return true;
-    const roles = await userRoleNames(ctx, userId, orgId, projectId);
-    if (hasGrant(props, roles, "read")) return true;
-  } catch {
-    // Account-only project without org attachment
-    if (props["role:user"] === "read" || props["role:user"] === "write") {
-      if (owner === user.email.trim().toLowerCase()) return true;
-    }
+  if (org && ownerEmailOf(org) === email) return true;
+  if (project && managerEmailOf(project) === email) return true;
+  if (!org && project && ownerEmailOf(project) === email) return true;
+  if (userRoot && isUserRoot(userRoot) && ownerEmailOf(userRoot) === email) {
+    if (!org) return true;
   }
 
+  const props = mergeProperties(chain);
+
+  if (org) {
+    if (await hasAdmin(ctx, userId, org._id)) return true;
+    const roles = await userRoleNames(ctx, userId, org._id, project?._id);
+    if (hasGrant(props, roles, "read")) return true;
+  }
+
+  if (await canReadAnonymous(ctx, fileId)) return true;
   return false;
 }
 
@@ -136,29 +144,23 @@ export async function canWrite(
   userId: Id<"users">,
   fileId: Id<"files">,
 ): Promise<boolean> {
-  const chain = await getAncestorChain(ctx, fileId);
-  if (chain.length === 0) return false;
-
   const user = await ctx.db.get(userId);
   if (!user) return false;
+  const email = emailOf(user)!;
+  const { chain, org, project, userRoot } = await resolveTenancy(ctx, fileId);
+  if (chain.length === 0) return false;
+
+  if (org && ownerEmailOf(org) === email) return true;
+  if (project && managerEmailOf(project) === email) return true;
+  if (!org && project && ownerEmailOf(project) === email) return true;
+  if (!org && userRoot && ownerEmailOf(userRoot) === email) return true;
 
   const props = mergeProperties(chain);
-  const owner = ownerEmail(props);
-  if (owner && owner === user.email.trim().toLowerCase()) {
-    if (props["role:user"] === "write") return true;
-  }
+  if (!org) return false;
 
-  const project = projectRootFromChain(chain);
-  const projectId = project?._id;
-
-  try {
-    const orgId = await getOrgId(ctx, fileId);
-    if (await hasAdmin(ctx, userId, orgId)) return true;
-    const roles = await userRoleNames(ctx, userId, orgId, projectId);
-    return hasGrant(props, roles, "write");
-  } catch {
-    return owner === user.email.trim().toLowerCase() && props["role:user"] === "write";
-  }
+  if (await hasAdmin(ctx, userId, org._id)) return true;
+  const roles = await userRoleNames(ctx, userId, org._id, project?._id);
+  return hasGrant(props, roles, "write");
 }
 
 export async function assertCanRead(
@@ -181,22 +183,20 @@ export async function assertCanWrite(
   }
 }
 
-export async function hasAdmin(
+export async function assertCanManageProject(
   ctx: Ctx,
   userId: Id<"users">,
-  orgId: Id<"files">,
-): Promise<boolean> {
-  const assignments = await ctx.db
-    .query("user_roles")
-    .withIndex("by_user", (q) => q.eq("userId", userId))
-    .collect();
-
-  for (const assignment of assignments) {
-    const role = await ctx.db.get(assignment.roleId);
-    if (!role || role.orgFileId !== orgId) continue;
-    if (role.permissions.includes("admin")) return true;
-  }
-  return false;
+  projectId: Id<"files">,
+) {
+  const user = await ctx.db.get(userId);
+  if (!user) throw new ConvexError("FORBIDDEN");
+  const { org, project } = await resolveTenancy(ctx, projectId);
+  if (!project) throw new ConvexError("NOT_FOUND");
+  const email = user.email.trim().toLowerCase();
+  if (org && ownerEmailOf(org) === email) return;
+  if (managerEmailOf(project) === email) return;
+  if (org && (await hasAdmin(ctx, userId, org._id))) return;
+  throw new ConvexError("FORBIDDEN");
 }
 
 export { isAccountFile, isLegacyOrgFile };

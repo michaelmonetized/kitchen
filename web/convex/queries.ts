@@ -2,12 +2,22 @@ import { query } from "./_generated/server";
 import type { QueryCtx } from "./_generated/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { isLegacyOrgFile } from "./lib/account";
-import { canRead, canWrite } from "./lib/authz";
+import { canRead, canReadAnonymous, canWrite } from "./lib/authz";
 import { computeBlame } from "./lib/blame";
 import { isDeleted } from "./lib/deleted";
-import { requireUser } from "./lib/session";
+import { getUserOptional, requireUser } from "./lib/session";
 import { getVersionHeads } from "./lib/versionHeads";
+import { isOrgFile } from "./lib/tree";
+import { slugify } from "./lib/slugify";
+
+async function mayRead(
+  ctx: QueryCtx,
+  fileId: Id<"files">,
+): Promise<boolean> {
+  const user = await getUserOptional(ctx);
+  if (user && (await canRead(ctx, user._id, fileId))) return true;
+  return canReadAnonymous(ctx, fileId);
+}
 
 function decodeVersionContent(content: ArrayBuffer) {
   return new TextDecoder().decode(new Uint8Array(content));
@@ -41,12 +51,30 @@ export const projectsForUser = query({
           .collect();
         for (const child of children) {
           if (child.type !== "dir" || isDeleted(child.properties)) continue;
+          if (isOrgFile(child)) {
+            const nested = await ctx.db
+              .query("files")
+              .withIndex("by_parent", (q) => q.eq("parentId", child._id))
+              .collect();
+            for (const project of nested) {
+              if (project.type !== "dir" || isDeleted(project.properties)) continue;
+              if (isOrgFile(project)) continue;
+              if (!(await canRead(ctx, user._id, project._id))) continue;
+              projects.push({
+                org: { _id: child._id, name: child.name },
+                account: { _id: account._id, name: account.name },
+                project,
+                mirrorName: `${slugify(child.name)}/${slugify(project.name)}`,
+              });
+            }
+            continue;
+          }
           if (!(await canRead(ctx, user._id, child._id))) continue;
           projects.push({
             org: null,
             account: { _id: account._id, name: account.name },
             project: child,
-            mirrorName: child.name,
+            mirrorName: slugify(child.name),
           });
         }
       }
@@ -65,7 +93,7 @@ export const projectsForUser = query({
 
     for (const orgId of orgIds) {
       const org = await ctx.db.get(orgId);
-      if (!org || !isLegacyOrgFile(org)) continue;
+      if (!org || !isOrgFile(org)) continue;
 
       const children = await ctx.db
         .query("files")
@@ -79,7 +107,7 @@ export const projectsForUser = query({
           org: { _id: org._id, name: org.name },
           account: null,
           project: child,
-          mirrorName: child.name,
+          mirrorName: `${slugify(org.name)}/${slugify(child.name)}`,
         });
       }
     }
@@ -91,8 +119,7 @@ export const projectsForUser = query({
 export const children = query({
   args: { parentId: v.id("files") },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    if (!(await canRead(ctx, user._id, args.parentId))) return [];
+    if (!(await mayRead(ctx, args.parentId))) return [];
 
     const rows = await ctx.db
       .query("files")
@@ -102,7 +129,7 @@ export const children = query({
     const visible = [];
     for (const row of rows) {
       if (isDeleted(row.properties)) continue;
-      if (await canRead(ctx, user._id, row._id)) visible.push(row);
+      if (await mayRead(ctx, row._id)) visible.push(row);
     }
     return visible;
   },
@@ -111,8 +138,7 @@ export const children = query({
 export const listProjectTree = query({
   args: { projectId: v.id("files") },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
-    if (!(await canRead(ctx, user._id, args.projectId))) return [];
+    if (!(await mayRead(ctx, args.projectId))) return [];
 
     const project = await ctx.db.get(args.projectId);
     if (!project || project.type !== "dir") return [];
@@ -133,7 +159,7 @@ export const listProjectTree = query({
 
       for (const row of rows) {
         if (isDeleted(row.properties)) continue;
-        if (!(await canRead(ctx, user._id, row._id))) continue;
+        if (!(await mayRead(ctx, row._id))) continue;
         nodes.push({
           _id: row._id,
           parentId,
@@ -153,10 +179,9 @@ export const listProjectTree = query({
 export const getFile = query({
   args: { fileId: v.id("files") },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
     const file = await ctx.db.get(args.fileId);
     if (!file) return null;
-    if (!(await canRead(ctx, user._id, file._id))) return null;
+    if (!(await mayRead(ctx, file._id))) return null;
     return file;
   },
 });
@@ -164,10 +189,9 @@ export const getFile = query({
 export const getFileWithContent = query({
   args: { fileId: v.id("files") },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
     const file = await ctx.db.get(args.fileId);
     if (!file || file.type !== "file") return null;
-    if (!(await canRead(ctx, user._id, file._id))) return null;
+    if (!(await mayRead(ctx, file._id))) return null;
 
     if (!file.currentVersionId) {
       return { file, content: null, version: null };
@@ -265,9 +289,8 @@ export const listVersions = query({
     cursor: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
     const file = await ctx.db.get(args.fileId);
-    if (!file || !(await canRead(ctx, user._id, args.fileId))) return [];
+    if (!file || !(await mayRead(ctx, args.fileId))) return [];
 
     const all = await ctx.db
       .query("versions")
@@ -299,10 +322,10 @@ export const getFileCompareContext = query({
     rightVersionId: v.optional(v.id("versions")),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
     const file = await ctx.db.get(args.fileId);
     if (!file || file.type !== "file") return null;
-    if (!(await canRead(ctx, user._id, file._id))) return null;
+    if (!(await mayRead(ctx, file._id))) return null;
+    const user = await getUserOptional(ctx);
 
     const rows = await ctx.db
       .query("versions")
@@ -339,7 +362,7 @@ export const getFileCompareContext = query({
       versions: sorted,
       left,
       right,
-      canWrite: await canWrite(ctx, user._id, file._id),
+      canWrite: user ? await canWrite(ctx, user._id, file._id) : false,
     };
   },
 });
@@ -350,10 +373,10 @@ export const getFileBlame = query({
     versionId: v.optional(v.id("versions")),
   },
   handler: async (ctx, args) => {
-    const user = await requireUser(ctx);
     const file = await ctx.db.get(args.fileId);
     if (!file || file.type !== "file") return null;
-    if (!(await canRead(ctx, user._id, file._id))) return null;
+    if (!(await mayRead(ctx, file._id))) return null;
+    const user = await getUserOptional(ctx);
 
     const rows = await ctx.db
       .query("versions")
@@ -361,7 +384,7 @@ export const getFileBlame = query({
       .collect();
 
     const targetId = args.versionId ?? file.currentVersionId;
-    const writable = await canWrite(ctx, user._id, file._id);
+    const writable = user ? await canWrite(ctx, user._id, file._id) : false;
     if (!targetId) {
       return { file, lines: [] as ReturnType<typeof computeBlame>, canWrite: writable };
     }

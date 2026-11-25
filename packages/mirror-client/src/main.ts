@@ -95,6 +95,7 @@ export async function runMirror(): Promise<void> {
     mirrorRoot,
     echo,
     getSlugIndex: () => cloud.slugIndex,
+    getOrgIndex: () => cloud.orgIndex,
     getPathToFileId: () => pathToFileId,
     getTreeNodes: () => cloud.treeNodes,
     onPathRemapped: remapPath,

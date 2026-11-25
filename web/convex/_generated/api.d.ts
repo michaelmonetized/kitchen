@@ -15,6 +15,7 @@ import type * as collabRelay from "../collabRelay.js";
 import type * as files from "../files.js";
 import type * as http from "../http.js";
 import type * as lib_account from "../lib/account.js";
+import type * as lib_tree from "../lib/tree.js";
 import type * as lib_authz from "../lib/authz.js";
 import type * as lib_blame from "../lib/blame.js";
 import type * as lib_deleted from "../lib/deleted.js";
@@ -44,6 +45,7 @@ declare const fullApi: ApiFromModules<{
   files: typeof files;
   http: typeof http;
   "lib/account": typeof lib_account;
+  "lib/tree": typeof lib_tree;
   "lib/authz": typeof lib_authz;
   "lib/blame": typeof lib_blame;
   "lib/deleted": typeof lib_deleted;

@@ -2,8 +2,7 @@
 
 /**
  * Pierre npm package is not integrated in v0 — this view uses the `diff` package
- * plus a line-pick state machine as the human-merge fallback described in
- * docs/reference/pierre-integration.md. Swap the diff table for Pierre primitives
+ * plus a line-pick state machine. Swap the diff table for Pierre primitives
  * when a suitable package is available.
  */
 

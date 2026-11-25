@@ -8,7 +8,7 @@ This project uses **Kitchen**, not git, for version history.
 - **Versions** = insert-only content rows (`versions` table). Every save appends; no `git commit`.
 - **No git** = no `add` / `commit` / `push` / `pull` / `rebase`. History is queryable by path.
 - **Auth** = `npx kitchen auth` → `~/.kitchen/auth.json` (Clerk). Mirror daemon uses the same file. Agents on private repos need a human to auth first.
-- **Account** = your email (Clerk JWT via `npx kitchen auth`). **Project** = top-level folder in `~/Projects`; **`owner`** = your email on push. Scope **`user`** / **`org`** / **`public`** on properties. FOSS fork = new `~/Projects/<name>`; no PR.
+- **User** = you (email + username). **Project** = `$HOME/Projects/<project>/` (personal) or `$HOME/Projects/<org>/<project>/` (org). Org **Owner** is the User who created the Org. **Manager** of an Org Project is the User who created it, until they leave the Org. FOSS fork = a personal copy under your User; no PR.
 - **ACL** = `role:*` properties on file rows; enforced server-side.
 - **Offline** = Notion-on-phone: save locally, queue inserts, flush on reconnect; conflicts → fork → merge in web.
 
