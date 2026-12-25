@@ -135,6 +135,7 @@ export class CollabAgent {
   }
 
   private applyRemote(content: string): void {
+    if (content === this.lastSent) return;
     if (content === readFileSync(this.filePath, "utf8")) {
       this.lastSent = content;
       return;

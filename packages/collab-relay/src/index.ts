@@ -124,14 +124,16 @@ export class CollabRelay {
           session.participants.add(userId);
           session.sockets.add(socket);
           this.broadcast(session, msg);
-          if (session.content) {
-            this.broadcast(session, {
-              type: "op.apply",
-              sessionId,
-              seq: session.seq,
-              userId: "relay",
-              content: session.content,
-            });
+          if (session.content && socket.readyState === WebSocket.OPEN) {
+            socket.send(
+              serializeMessage({
+                type: "op.apply",
+                sessionId,
+                seq: session.seq,
+                userId: "relay",
+                content: session.content,
+              }),
+            );
           }
           break;
         }
@@ -142,7 +144,7 @@ export class CollabRelay {
           session.sockets.add(socket);
           session.seq += 1;
           session.content = msg.content;
-          this.broadcast(session, { ...msg, seq: session.seq });
+          this.broadcast(session, { ...msg, seq: session.seq }, socket);
           break;
         }
         case "checkpoint": {
@@ -222,10 +224,16 @@ export class CollabRelay {
     this.broadcast(session, complete);
   }
 
-  private broadcast(session: SessionState, msg: CollabMessage): void {
-    const payload = serializeMessage(msg);
+  private broadcast(
+    session: SessionState,
+    msg: CollabMessage,
+    exclude?: WebSocket,
+  ): void {
+    let payload: string | null = null;
     for (const socket of session.sockets) {
+      if (socket === exclude) continue;
       if (socket.readyState === WebSocket.OPEN) {
+        if (payload === null) payload = serializeMessage(msg);
         socket.send(payload);
       }
     }
