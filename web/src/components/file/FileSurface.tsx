@@ -21,7 +21,6 @@ export function FileSurface({
   fileId: Id<"files">;
 }) {
   const data = useQuery(api.queries.getFileWithContent, { fileId });
-  const compare = useQuery(api.queries.getFileCompareContext, { fileId });
   const setCurrentVersion = useMutation(api.files.setCurrentVersion);
 
   const [tab, setTab] = useState<SurfaceTab>("diff");
@@ -82,7 +81,7 @@ export function FileSurface({
     );
   }
 
-  const canWrite = compare?.canWrite ?? false;
+  const canWrite = data.canWrite ?? false;
   const rollbackTarget = blameVersionId ?? data.version?._id;
 
   return (

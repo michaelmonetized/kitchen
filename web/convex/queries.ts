@@ -9,16 +9,26 @@ import { isDeleted } from "./lib/deleted";
 import { requireUser } from "./lib/session";
 import { getVersionHeads } from "./lib/versionHeads";
 
+const textDecoder = new TextDecoder();
+
 function decodeVersionContent(content: ArrayBuffer) {
-  return new TextDecoder().decode(new Uint8Array(content));
+  return textDecoder.decode(new Uint8Array(content));
 }
 
-async function authorLabel(
-  ctx: QueryCtx,
-  authorUserId: Id<"users">,
-) {
-  const author = await ctx.db.get(authorUserId);
-  return author?.displayName ?? author?.email ?? String(authorUserId);
+function createAuthorLabelResolver(ctx: QueryCtx) {
+  const cache = new Map<Id<"users">, Promise<string>>();
+  return (authorUserId: Id<"users">): Promise<string> => {
+    let pending = cache.get(authorUserId);
+    if (!pending) {
+      pending = ctx.db
+        .get(authorUserId)
+        .then(
+          (author) => author?.displayName ?? author?.email ?? String(authorUserId),
+        );
+      cache.set(authorUserId, pending);
+    }
+    return pending;
+  };
 }
 
 export const projectsForUser = query({
@@ -31,17 +41,21 @@ export const projectsForUser = query({
       project: Doc<"files">;
       mirrorName: string;
     }[] = [];
+    const seenProjectIds = new Set<Id<"files">>();
 
     if (user.accountFileId) {
       const account = await ctx.db.get(user.accountFileId);
       if (account) {
         const children = await ctx.db
           .query("files")
-          .withIndex("by_parent", (q) => q.eq("parentId", account._id))
+          .withIndex("by_parent_type", (q) =>
+            q.eq("parentId", account._id).eq("type", "dir"),
+          )
           .collect();
         for (const child of children) {
-          if (child.type !== "dir" || isDeleted(child.properties)) continue;
+          if (isDeleted(child.properties)) continue;
           if (!(await canRead(ctx, user._id, child._id))) continue;
+          seenProjectIds.add(child._id);
           projects.push({
             org: null,
             account: { _id: account._id, name: account.name },
@@ -69,12 +83,15 @@ export const projectsForUser = query({
 
       const children = await ctx.db
         .query("files")
-        .withIndex("by_parent", (q) => q.eq("parentId", org._id))
+        .withIndex("by_parent_type", (q) =>
+          q.eq("parentId", org._id).eq("type", "dir"),
+        )
         .collect();
       for (const child of children) {
-        if (child.type !== "dir" || isDeleted(child.properties)) continue;
+        if (isDeleted(child.properties)) continue;
+        if (seenProjectIds.has(child._id)) continue;
         if (!(await canRead(ctx, user._id, child._id))) continue;
-        if (projects.some((p) => p.project._id === child._id)) continue;
+        seenProjectIds.add(child._id);
         projects.push({
           org: { _id: org._id, name: org.name },
           account: null,
@@ -169,16 +186,17 @@ export const getFileWithContent = query({
     if (!file || file.type !== "file") return null;
     if (!(await canRead(ctx, user._id, file._id))) return null;
 
+    const writable = await canWrite(ctx, user._id, file._id);
+
     if (!file.currentVersionId) {
-      return { file, content: null, version: null };
+      return { file, content: null, version: null, canWrite: writable };
     }
 
     const version = await ctx.db.get(file.currentVersionId);
-    if (!version) return { file, content: null, version: null };
+    if (!version) return { file, content: null, version: null, canWrite: writable };
 
-    const bytes = new Uint8Array(version.content);
-    const content = new TextDecoder().decode(bytes);
-    return { file, content, version };
+    const content = decodeVersionContent(version.content);
+    return { file, content, version, canWrite: writable };
   },
 });
 
@@ -191,16 +209,13 @@ export const mirrorFileSync = query({
     if (!file || file.type !== "file") return null;
     if (!(await canRead(ctx, user._id, file._id))) return null;
 
-    const decode = (content: ArrayBuffer) =>
-      new TextDecoder().decode(new Uint8Array(content));
-
     if (!file.forked) {
       if (!file.currentVersionId) {
         return { file, content: null, version: null };
       }
       const version = await ctx.db.get(file.currentVersionId);
       if (!version) return { file, content: null, version: null };
-      return { file, content: decode(version.content), version };
+      return { file, content: decodeVersionContent(version.content), version };
     }
 
     const heads = await getVersionHeads(ctx, args.fileId);
@@ -214,7 +229,7 @@ export const mirrorFileSync = query({
 
     return {
       file,
-      content: decode(userHead.content),
+      content: decodeVersionContent(userHead.content),
       version: userHead,
     };
   },
@@ -233,14 +248,12 @@ export const getForkMergeContext = query({
     if (!(await canRead(ctx, user._id, file._id))) return null;
 
     const heads = await getVersionHeads(ctx, args.fileId);
-    const decode = (content: ArrayBuffer) =>
-      new TextDecoder().decode(new Uint8Array(content));
 
     const headPayload = heads
       .map((head) => ({
         _id: head._id,
         _creationTime: head._creationTime,
-        content: decode(head.content),
+        content: decodeVersionContent(head.content),
       }))
       .sort((a, b) => a._creationTime - b._creationTime);
 
@@ -269,22 +282,25 @@ export const listVersions = query({
     const file = await ctx.db.get(args.fileId);
     if (!file || !(await canRead(ctx, user._id, args.fileId))) return [];
 
-    const all = await ctx.db
+    const offset = Math.max(0, args.cursor ?? 0);
+    const limit = Math.max(0, args.limit ?? 50);
+    if (limit === 0) return [];
+
+    const taken = await ctx.db
       .query("versions")
       .withIndex("by_file", (q) => q.eq("fileId", args.fileId))
       .order("desc")
-      .collect();
+      .take(offset + limit);
 
-    const offset = args.cursor ?? 0;
-    const limit = args.limit ?? 50;
-    const slice = all.slice(offset, offset + limit);
+    const slice = offset > 0 ? taken.slice(offset) : taken;
+    const resolveAuthorLabel = createAuthorLabelResolver(ctx);
 
     return Promise.all(
       slice.map(async (ver) => ({
         _id: ver._id,
         _creationTime: ver._creationTime,
         authorUserId: ver.authorUserId,
-        authorLabel: await authorLabel(ctx, ver.authorUserId),
+        authorLabel: await resolveAuthorLabel(ver.authorUserId),
         parentVersionIds: ver.parentVersionIds,
         isCurrent: ver._id === file.currentVersionId,
       })),
@@ -309,34 +325,65 @@ export const getFileCompareContext = query({
       .withIndex("by_file", (q) => q.eq("fileId", args.fileId))
       .collect();
 
-    const versionPayload = await Promise.all(
-      rows.map(async (ver) => ({
+    const sortedRows = [...rows].sort(
+      (a, b) => a._creationTime - b._creationTime,
+    );
+
+    const resolveAuthorLabel = createAuthorLabelResolver(ctx);
+
+    let leftRow = sortedRows[sortedRows.length - 2] ?? sortedRows[0] ?? null;
+    let rightRow = sortedRows[sortedRows.length - 1] ?? null;
+
+    if (args.leftVersionId) {
+      leftRow = sortedRows.find((ver) => ver._id === args.leftVersionId) ?? leftRow;
+    }
+    if (args.rightVersionId) {
+      rightRow = sortedRows.find((ver) => ver._id === args.rightVersionId) ?? rightRow;
+    }
+
+    const versions = await Promise.all(
+      sortedRows.map(async (ver) => ({
         _id: ver._id,
         _creationTime: ver._creationTime,
         authorUserId: ver.authorUserId,
-        authorLabel: await authorLabel(ctx, ver.authorUserId),
-        content: decodeVersionContent(ver.content),
+        authorLabel: await resolveAuthorLabel(ver.authorUserId),
         isCurrent: ver._id === file.currentVersionId,
       })),
     );
 
-    const sorted = [...versionPayload].sort(
-      (a, b) => a._creationTime - b._creationTime,
-    );
+    const leftContent = leftRow ? decodeVersionContent(leftRow.content) : null;
+    const rightContent =
+      rightRow === null
+        ? null
+        : leftRow && rightRow._id === leftRow._id
+          ? leftContent!
+          : decodeVersionContent(rightRow.content);
 
-    let left = sorted[sorted.length - 2] ?? sorted[0] ?? null;
-    let right = sorted[sorted.length - 1] ?? null;
+    const left = leftRow
+      ? {
+          _id: leftRow._id,
+          _creationTime: leftRow._creationTime,
+          authorUserId: leftRow.authorUserId,
+          authorLabel: await resolveAuthorLabel(leftRow.authorUserId),
+          content: leftContent!,
+          isCurrent: leftRow._id === file.currentVersionId,
+        }
+      : null;
 
-    if (args.leftVersionId) {
-      left = sorted.find((v) => v._id === args.leftVersionId) ?? left;
-    }
-    if (args.rightVersionId) {
-      right = sorted.find((v) => v._id === args.rightVersionId) ?? right;
-    }
+    const right = rightRow
+      ? {
+          _id: rightRow._id,
+          _creationTime: rightRow._creationTime,
+          authorUserId: rightRow.authorUserId,
+          authorLabel: await resolveAuthorLabel(rightRow.authorUserId),
+          content: rightContent!,
+          isCurrent: rightRow._id === file.currentVersionId,
+        }
+      : null;
 
     return {
       file,
-      versions: sorted,
+      versions,
       left,
       right,
       canWrite: await canWrite(ctx, user._id, file._id),
@@ -375,12 +422,14 @@ export const getFileBlame = query({
       .filter((row) => row._creationTime <= target._creationTime)
       .sort((a, b) => a._creationTime - b._creationTime);
 
+    const resolveAuthorLabel = createAuthorLabelResolver(ctx);
+
     const snapshots = await Promise.all(
       chronology.map(async (ver) => ({
         _id: String(ver._id),
         _creationTime: ver._creationTime,
         authorUserId: String(ver.authorUserId),
-        authorLabel: await authorLabel(ctx, ver.authorUserId),
+        authorLabel: await resolveAuthorLabel(ver.authorUserId),
         content: decodeVersionContent(ver.content),
       })),
     );
