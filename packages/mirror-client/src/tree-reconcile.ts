@@ -7,6 +7,10 @@ import type { ProjectInfo, TreeNode } from "./paths.js";
 import type { EchoSuppressor } from "./echo-suppressor.js";
 import type { TrayStatus } from "./tray-status.js";
 
+function nodeLookupKey(parentId: Id<"files">, name: string): string {
+  return `${parentId}\0${name}`;
+}
+
 export async function reconcileTree(
   client: ConvexClient,
   mirrorRoot: string,
@@ -17,6 +21,11 @@ export async function reconcileTree(
 ): Promise<void> {
   await tray.setSyncing(0); // Reconciling state
 
+  const nodeByParentAndName = new Map<string, TreeNode>();
+  for (const node of treeNodes) {
+    nodeByParentAndName.set(nodeLookupKey(node.parentId, node.name), node);
+  }
+
   try {
     for (const [slug, project] of slugIndex.entries()) {
       const projectDir = path.join(mirrorRoot, slug);
@@ -25,7 +34,7 @@ export async function reconcileTree(
         projectDir,
         project.projectId,
         project.projectId,
-        treeNodes,
+        nodeByParentAndName,
         echo,
       );
     }
@@ -41,50 +50,45 @@ async function reconcileDir(
   absoluteDir: string,
   projectId: Id<"files">,
   parentId: Id<"files">,
-  treeNodes: TreeNode[],
+  nodeByParentAndName: Map<string, TreeNode>,
   echo: EchoSuppressor,
 ): Promise<void> {
-  let entries: string[] = [];
+  let entries: import("node:fs").Dirent[];
   try {
-    entries = await fs.readdir(absoluteDir);
+    entries = await fs.readdir(absoluteDir, { withFileTypes: true });
   } catch {
     return;
   }
 
-  for (const entry of entries) {
+  for (const dirent of entries) {
+    const entry = dirent.name;
     if (entry.startsWith(".")) continue;
     if (entry === "node_modules") continue;
+    if (!dirent.isDirectory()) continue;
 
     const entryPath = path.join(absoluteDir, entry);
-    const stat = await fs.stat(entryPath).catch(() => null);
-    if (!stat) continue;
-
-    const existingNode = treeNodes.find(
-      (n) => n.parentId === parentId && n.name === entry,
+    const existingNode = nodeByParentAndName.get(
+      nodeLookupKey(parentId, entry),
     );
 
-    if (stat.isDirectory()) {
-      let dirId = existingNode?._id;
-      if (!dirId) {
-        echo.mark(entryPath);
-        dirId = await client.mutation(api.files.insert, {
-          parentId,
-          type: "dir",
-          name: entry,
-        });
-        console.log(`reconcile: created dir ${entryPath} in cloud`);
-      }
-      await reconcileDir(
-        client,
-        entryPath,
-        projectId,
-        dirId,
-        treeNodes,
-        echo,
-      );
-    } else {
-      // For files, we leave them to disk-to-cloud's watcher or queue flush.
-      // We only insert missing directories here.
+    let dirId = existingNode?._id;
+    if (!dirId) {
+      echo.mark(entryPath);
+      dirId = (await client.mutation(api.files.insert, {
+        parentId,
+        type: "dir",
+        name: entry,
+      })) as Id<"files"> | undefined;
+      if (!dirId) continue;
+      console.log(`reconcile: created dir ${entryPath} in cloud`);
     }
+    await reconcileDir(
+      client,
+      entryPath,
+      projectId,
+      dirId,
+      nodeByParentAndName,
+      echo,
+    );
   }
 }

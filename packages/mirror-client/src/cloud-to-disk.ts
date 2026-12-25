@@ -63,6 +63,7 @@ export class CloudToDiskEngine {
   private readonly projects = new Map<Id<"files">, ProjectInfo>();
   private readonly slugToProject = new Map<string, ProjectInfo>();
   private readonly nodes = new Map<Id<"files">, TreeNode>();
+  private readonly childrenByParent = new Map<Id<"files">, Set<Id<"files">>>();
   private readonly childUnsubs = new Map<Id<"files">, Unsubscribe>();
   private readonly fileSubscriptions = new Map<Id<"files">, Unsubscribe>();
   private readonly writtenVersion = new Map<Id<"files">, string>();
@@ -108,6 +109,7 @@ export class CloudToDiskEngine {
     for (const unsub of this.fileSubscriptions.values()) unsub();
     this.fileSubscriptions.clear();
     this.nodes.clear();
+    this.childrenByParent.clear();
   }
 
   private async syncProjects(
@@ -182,8 +184,18 @@ export class CloudToDiskEngine {
     if (!project) return;
 
     const seen = new Set<Id<"files">>();
+    let parentChildren = this.childrenByParent.get(parentId);
+    if (!parentChildren) {
+      parentChildren = new Set<Id<"files">>();
+      this.childrenByParent.set(parentId, parentChildren);
+    }
+
     for (const row of rows) {
       seen.add(row._id);
+      const prevNode = this.nodes.get(row._id);
+      if (prevNode && prevNode.parentId !== parentId) {
+        this.childrenByParent.get(prevNode.parentId)?.delete(row._id);
+      }
       const node: TreeNode = {
         _id: row._id,
         parentId,
@@ -192,9 +204,9 @@ export class CloudToDiskEngine {
         forked: row.forked,
       };
       this.nodes.set(row._id, node);
+      parentChildren.add(row._id);
 
-      const allNodes = [...this.nodes.values()];
-      const relative = buildRelativePath(allNodes, row._id, projectId);
+      const relative = buildRelativePath(this.nodes, row._id, projectId);
       if (!relative) continue;
 
       const absolute = mirrorPath(this.mirrorRoot, project.slug, relative);
@@ -220,32 +232,32 @@ export class CloudToDiskEngine {
       }
     }
 
-    for (const [nodeId] of this.nodes) {
-      const node = this.nodes.get(nodeId);
-      if (!node || node.parentId !== parentId) continue;
-      if (!seen.has(nodeId)) {
-        const removed = this.nodes.get(nodeId);
-        this.nodes.delete(nodeId);
-        const fileUnsub = this.fileSubscriptions.get(nodeId);
-        if (fileUnsub) {
-          fileUnsub();
-          this.fileSubscriptions.delete(nodeId);
-        }
-        this.writtenVersion.delete(nodeId);
-        const childUnsub = this.childUnsubs.get(nodeId);
-        if (childUnsub) {
-          childUnsub();
-          this.childUnsubs.delete(nodeId);
-        }
-        const diskPath = this.fileIdToPath.get(nodeId);
-        if (diskPath && removed?.type === "file") {
-          this.fileIdToPath.delete(nodeId);
-          this.fileIdToProject.delete(nodeId);
-          this.forkNotified.delete(nodeId);
-          this.echo.mark(diskPath);
-          void unlink(diskPath).catch(() => {});
-          console.log(`cloud→disk remove ${diskPath}`);
-        }
+    for (const nodeId of [...parentChildren]) {
+      if (seen.has(nodeId)) continue;
+      parentChildren.delete(nodeId);
+      const removed = this.nodes.get(nodeId);
+      if (!removed || removed.parentId !== parentId) continue;
+      this.nodes.delete(nodeId);
+      this.childrenByParent.delete(nodeId);
+      const fileUnsub = this.fileSubscriptions.get(nodeId);
+      if (fileUnsub) {
+        fileUnsub();
+        this.fileSubscriptions.delete(nodeId);
+      }
+      this.writtenVersion.delete(nodeId);
+      const childUnsub = this.childUnsubs.get(nodeId);
+      if (childUnsub) {
+        childUnsub();
+        this.childUnsubs.delete(nodeId);
+      }
+      const diskPath = this.fileIdToPath.get(nodeId);
+      if (diskPath && removed.type === "file") {
+        this.fileIdToPath.delete(nodeId);
+        this.fileIdToProject.delete(nodeId);
+        this.forkNotified.delete(nodeId);
+        this.echo.mark(diskPath);
+        void unlink(diskPath).catch(() => {});
+        console.log(`cloud→disk remove ${diskPath}`);
       }
     }
   }

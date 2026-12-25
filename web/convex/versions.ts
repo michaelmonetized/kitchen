@@ -44,7 +44,7 @@ export const insert = mutation({
       });
     }
 
-    return { forked };
+    return { forked, versionId };
   },
 });
 

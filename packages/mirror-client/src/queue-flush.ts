@@ -34,7 +34,10 @@ export async function flushInsertQueue(
 
     try {
       const bytes = Buffer.from(entry.contentBase64, "base64");
-      const content = Uint8Array.from(bytes).buffer;
+      const content = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      );
       const result = await client.mutation(api.versions.insert, {
         fileId: entry.fileId,
         content,
@@ -57,11 +60,12 @@ export async function flushInsertQueue(
           `queue flush fork ${entry.absolutePath} — Fork policy A (author bytes on disk); merge in web`,
         );
       } else {
-        const file = await client.query(api.queries.getFile, {
-          fileId: entry.fileId,
-        });
-        if (file?.currentVersionId) {
-          onVersionInserted?.(entry.fileId, file.currentVersionId);
+        const insertedVersionId =
+          result?.versionId ??
+          (await client.query(api.queries.getFile, { fileId: entry.fileId }))
+            ?.currentVersionId;
+        if (insertedVersionId) {
+          onVersionInserted?.(entry.fileId, insertedVersionId);
         }
         console.log(`queue flush ${entry.absolutePath}`);
       }

@@ -10,7 +10,6 @@ import { normalizeAbsolutePath } from "./normalize-path.js";
 import type { InsertQueue } from "./insert-queue.js";
 import { notifyFork } from "./notify.js";
 import {
-  buildRelativePath,
   parseMirrorPath,
   resolveParentId,
   type ProjectInfo,
@@ -103,7 +102,11 @@ export class DiskToCloudEngine {
 
   async watchDirectory(dir: string): Promise<void> {
     const resolved = path.resolve(dir);
-    if (this.subscriptions.has(resolved)) return;
+    for (const watched of this.subscriptions.keys()) {
+      if (resolved === watched || resolved.startsWith(watched + path.sep)) {
+        return;
+      }
+    }
 
     const sub = await watcher.subscribe(
       resolved,
@@ -328,21 +331,26 @@ export class DiskToCloudEngine {
     if (!parsed) return null;
 
     const nodes = this.getTreeNodes?.() ?? [];
-    for (const node of nodes) {
-      if (node.type !== "file") continue;
-      const rel = buildRelativePath(
-        nodes,
-        node._id,
-        parsed.project.projectId,
-      );
-      if (rel === parsed.relativePath) {
-        if (this.onPathRemapped) {
-          this.onPathRemapped(resolved, resolved, node._id);
-        }
-        return node._id;
-      }
+    const segments = parsed.relativePath.split(path.sep);
+    const fileName = segments.pop();
+    if (!fileName) return null;
+    const relativeDir = segments.join(path.sep);
+    const parentId = resolveParentId(
+      nodes,
+      parsed.project.projectId,
+      relativeDir,
+    );
+    if (!parentId) return null;
+
+    const match = nodes.find(
+      (n) => n.parentId === parentId && n.name === fileName && n.type === "file",
+    );
+    if (!match) return null;
+
+    if (this.onPathRemapped) {
+      this.onPathRemapped(resolved, resolved, match._id);
     }
-    return null;
+    return match._id;
   }
 
   private async uploadIfChanged(absolutePath: string): Promise<void> {
@@ -375,7 +383,10 @@ export class DiskToCloudEngine {
 
     this.inflight.add(fileId);
     try {
-      const content = Uint8Array.from(bytes).buffer;
+      const content = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      );
       let parentVersionId = this.getCurrentVersionId?.(fileId);
       if (!parentVersionId && this.getIsOnline?.()) {
         const file = await this.client.query(api.queries.getFile, { fileId });
@@ -405,9 +416,12 @@ export class DiskToCloudEngine {
 
       this.localHash.set(fileId, hash);
       if (!result?.forked) {
-        const file = await this.client.query(api.queries.getFile, { fileId });
-        if (file?.currentVersionId) {
-          this.onVersionInserted?.(fileId, file.currentVersionId);
+        const insertedVersionId =
+          result?.versionId ??
+          (await this.client.query(api.queries.getFile, { fileId }))
+            ?.currentVersionId;
+        if (insertedVersionId) {
+          this.onVersionInserted?.(fileId, insertedVersionId);
         }
       }
       this.onCloudHash?.(fileId, hash);

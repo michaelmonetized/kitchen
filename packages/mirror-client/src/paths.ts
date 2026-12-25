@@ -25,23 +25,26 @@ export function projectSlug(name: string, orgName?: string): string {
 }
 
 export function buildRelativePath(
-  nodes: TreeNode[],
+  nodes: ReadonlyMap<Id<"files">, TreeNode> | TreeNode[],
   fileId: Id<"files">,
   projectId: Id<"files">,
 ): string | null {
-  const byId = new Map(nodes.map((n) => [n._id, n]));
+  const byId: ReadonlyMap<Id<"files">, TreeNode> = Array.isArray(nodes)
+    ? new Map(nodes.map((n) => [n._id, n]))
+    : nodes;
   const parts: string[] = [];
   let current = byId.get(fileId);
   if (!current) return null;
 
   while (current && current._id !== projectId) {
-    parts.unshift(current.name);
+    parts.push(current.name);
     if (current.parentId === projectId) break;
     const parent = byId.get(current.parentId);
     if (!parent) return null;
     current = parent;
   }
 
+  parts.reverse();
   return parts.join(path.sep);
 }
 

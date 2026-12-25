@@ -30,6 +30,7 @@ function entryFileName(seq: number, id: string): string {
 export class InsertQueue {
   private readonly dir: string;
   private meta!: QueueMeta;
+  private cachedCount = 0;
 
   private constructor(dir: string) {
     this.dir = dir;
@@ -39,6 +40,7 @@ export class InsertQueue {
     await mkdir(dir, { recursive: true });
     const queue = new InsertQueue(dir);
     queue.meta = await queue.loadMeta();
+    queue.cachedCount = (await queue.listEntryFiles()).length;
     return queue;
   }
 
@@ -83,16 +85,18 @@ export class InsertQueue {
 
   async list(): Promise<QueueEntry[]> {
     const files = await this.listEntryFiles();
-    const entries: QueueEntry[] = [];
-    for (const file of files) {
-      const raw = await readFile(path.join(this.dir, file), "utf8");
-      entries.push(JSON.parse(raw) as QueueEntry);
-    }
+    this.cachedCount = files.length;
+    const entries = await Promise.all(
+      files.map(async (file) => {
+        const raw = await readFile(path.join(this.dir, file), "utf8");
+        return JSON.parse(raw) as QueueEntry;
+      }),
+    );
     return entries;
   }
 
   async count(): Promise<number> {
-    return (await this.listEntryFiles()).length;
+    return this.cachedCount;
   }
 
   async enqueue(
@@ -117,6 +121,7 @@ export class InsertQueue {
       JSON.stringify(entry, null, 2) + "\n",
       "utf8",
     );
+    this.cachedCount += 1;
     return entry;
   }
 
@@ -124,6 +129,7 @@ export class InsertQueue {
     const file = entryFileName(entry.seq, entry.id);
     try {
       await unlink(path.join(this.dir, file));
+      if (this.cachedCount > 0) this.cachedCount -= 1;
     } catch {
       // already removed
     }
