@@ -6,68 +6,6 @@ import { isDeleted } from "./lib/deleted";
 import { getUserOptional } from "./lib/session";
 import { projectSlug } from "./lib/slugify";
 
-type TreeNode = {
-  _id: Id<"files">;
-  parentId: Id<"files">;
-  name: string;
-  type: "dir" | "file";
-};
-
-function resolveFileId(
-  nodes: TreeNode[],
-  projectId: Id<"files">,
-  relativePath: string,
-): Id<"files"> | null {
-  const segments = relativePath.split("/").filter(Boolean);
-  if (segments.length === 0) return null;
-
-  let parentId: Id<"files"> = projectId;
-  for (let i = 0; i < segments.length; i++) {
-    const segment = segments[i]!;
-    const isLast = i === segments.length - 1;
-    const node = nodes.find(
-      (row) =>
-        row.parentId === parentId &&
-        row.name === segment &&
-        row.type === (isLast ? "file" : "dir"),
-    );
-    if (!node) return null;
-    if (isLast) return node._id;
-    parentId = node._id;
-  }
-  return null;
-}
-
-async function collectTreeNodes(
-  ctx: Parameters<typeof canRead>[0],
-  projectId: Id<"files">,
-  canAccess: (fileId: Id<"files">) => Promise<boolean>,
-): Promise<TreeNode[]> {
-  const nodes: TreeNode[] = [];
-
-  async function walk(parentId: Id<"files">) {
-    const rows = await ctx.db
-      .query("files")
-      .withIndex("by_parent", (q) => q.eq("parentId", parentId))
-      .collect();
-
-    for (const row of rows) {
-      if (isDeleted(row.properties)) continue;
-      if (!(await canAccess(row._id))) continue;
-      nodes.push({
-        _id: row._id,
-        parentId,
-        name: row.name,
-        type: row.type,
-      });
-      if (row.type === "dir") await walk(row._id);
-    }
-  }
-
-  await walk(projectId);
-  return nodes;
-}
-
 /** Resolve a project-relative path to a file id (authenticated or public anonymous). */
 export const resolveFileByPath = query({
   args: {
@@ -85,14 +23,41 @@ export const resolveFileByPath = query({
 
     if (!(await canAccess(args.projectId))) return null;
 
-    const nodes = await collectTreeNodes(ctx, args.projectId, canAccess);
-    const fileId = resolveFileId(nodes, args.projectId, args.relativePath);
-    if (!fileId) return null;
+    const segments = args.relativePath.split("/").filter(Boolean);
+    if (segments.length === 0) return null;
 
-    return {
-      fileId,
-      isPublic: !user && (await canReadAnonymous(ctx, fileId)),
-    };
+    let parentId: Id<"files"> = args.projectId;
+    for (let i = 0; i < segments.length; i++) {
+      const segment = segments[i]!;
+      const isLast = i === segments.length - 1;
+      const expectedType = isLast ? "file" : "dir";
+
+      const candidates = await ctx.db
+        .query("files")
+        .withIndex("by_parent", (q) =>
+          q.eq("parentId", parentId).eq("name", segment),
+        )
+        .collect();
+
+      let matched: Id<"files"> | null = null;
+      for (const row of candidates) {
+        if (row.type !== expectedType || isDeleted(row.properties)) continue;
+        if (!(await canAccess(row._id))) continue;
+        matched = row._id;
+        break;
+      }
+
+      if (!matched) return null;
+      if (isLast) {
+        return {
+          fileId: matched,
+          isPublic: !user,
+        };
+      }
+      parentId = matched;
+    }
+
+    return null;
   },
 });
 
@@ -113,26 +78,34 @@ export const listChanges = query({
       : await canReadAnonymous(ctx, args.fileId);
     if (!allowed) return { error: "FORBIDDEN" as const, changes: [] };
 
-    const all = await ctx.db
-      .query("versions")
-      .withIndex("by_file", (q) => q.eq("fileId", args.fileId))
-      .order("desc")
-      .collect();
-
     const sinceMs = args.since ?? 0;
-    const limit = args.limit ?? 50;
-    const filtered = all
-      .filter((ver) => ver._creationTime >= sinceMs)
-      .slice(0, limit);
+    const limit = Math.max(0, args.limit ?? 50);
+    const changes: {
+      id: Id<"versions">;
+      creationTime: number;
+      authorUserId: Id<"users">;
+      parentVersionIds: Id<"versions">[] | undefined;
+    }[] = [];
+
+    if (limit > 0) {
+      for await (const ver of ctx.db
+        .query("versions")
+        .withIndex("by_file", (q) => q.eq("fileId", args.fileId))
+        .order("desc")) {
+        if (ver._creationTime < sinceMs) break;
+        changes.push({
+          id: ver._id,
+          creationTime: ver._creationTime,
+          authorUserId: ver.authorUserId,
+          parentVersionIds: ver.parentVersionIds,
+        });
+        if (changes.length >= limit) break;
+      }
+    }
 
     return {
       error: null,
-      changes: filtered.map((ver) => ({
-        id: ver._id,
-        creationTime: ver._creationTime,
-        authorUserId: ver.authorUserId,
-        parentVersionIds: ver.parentVersionIds,
-      })),
+      changes,
     };
   },
 });
@@ -175,13 +148,16 @@ export const projectIdForSlug = query({
 
       const children = await ctx.db
         .query("files")
-        .withIndex("by_parent", (q) => q.eq("parentId", org._id))
+        .withIndex("by_parent_type", (q) =>
+          q.eq("parentId", org._id).eq("type", "dir"),
+        )
         .collect();
 
       for (const child of children) {
-        if (child.type !== "dir") continue;
-        if (!(await canRead(ctx, user._id, child._id))) continue;
-        if (child.name === slug || projectSlug(child.name, org.name) === slug) {
+        if (child.name !== slug && projectSlug(child.name, org.name) !== slug) {
+          continue;
+        }
+        if (await canRead(ctx, user._id, child._id)) {
           return child._id;
         }
       }

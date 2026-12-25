@@ -135,17 +135,30 @@ export const getOrgContext = query({
 
     const isAdmin = membership.hasAdmin;
 
-    const projects = await ctx.db
+    const projectDirs = await ctx.db
       .query("files")
-      .withIndex("by_parent", (q) => q.eq("parentId", args.orgId))
+      .withIndex("by_parent_type", (q) =>
+        q.eq("parentId", args.orgId).eq("type", "dir"),
+      )
       .collect();
 
-    const projectDirs = projects.filter((p) => p.type === "dir");
+    const projectNameById = new Map<Id<"files">, string>();
+    for (const project of projectDirs) {
+      projectNameById.set(project._id, project.name);
+    }
 
     const roles = await ctx.db
       .query("roles")
       .withIndex("by_org", (q) => q.eq("orgFileId", args.orgId))
       .collect();
+
+    const memberCache = new Map<Id<"users">, Doc<"users"> | null>();
+    const getMember = async (userId: Id<"users">) => {
+      if (memberCache.has(userId)) return memberCache.get(userId) ?? null;
+      const member = await ctx.db.get(userId);
+      memberCache.set(userId, member);
+      return member;
+    };
 
     const assignments = [];
     for (const role of roles) {
@@ -155,13 +168,20 @@ export const getOrgContext = query({
         .collect();
 
       for (const assignment of roleAssignments) {
-        const member = await ctx.db.get(assignment.userId);
+        if (!isAdmin && assignment.userId !== user._id) continue;
+        const member =
+          assignment.userId === user._id
+            ? user
+            : await getMember(assignment.userId);
         if (!member) continue;
 
         let projectName: string | undefined;
         if (assignment.projectFileId) {
-          const project = await ctx.db.get(assignment.projectFileId);
-          projectName = project?.name;
+          projectName = projectNameById.get(assignment.projectFileId);
+          if (projectName === undefined) {
+            const project = await ctx.db.get(assignment.projectFileId);
+            projectName = project?.name;
+          }
         }
 
         assignments.push({
@@ -244,11 +264,13 @@ export const createProject = mutation({
     const name = args.name.trim();
     if (!name) throw new ConvexError("INVALID_INPUT");
 
-    const siblings = await ctx.db
+    const existing = await ctx.db
       .query("files")
-      .withIndex("by_parent", (q) => q.eq("parentId", args.orgId))
-      .collect();
-    if (siblings.some((s) => s.name === name)) {
+      .withIndex("by_parent", (q) =>
+        q.eq("parentId", args.orgId).eq("name", name),
+      )
+      .first();
+    if (existing) {
       throw new ConvexError("SIBLING_NAME_CONFLICT");
     }
 
@@ -440,11 +462,13 @@ export const createAccountProject = mutation({
     const name = args.name.trim();
     if (!name) throw new ConvexError("INVALID_INPUT");
 
-    const siblings = await ctx.db
+    const existing = await ctx.db
       .query("files")
-      .withIndex("by_parent", (q) => q.eq("parentId", accountId))
-      .collect();
-    if (siblings.some((s) => s.name === name)) {
+      .withIndex("by_parent", (q) =>
+        q.eq("parentId", accountId).eq("name", name),
+      )
+      .first();
+    if (existing) {
       throw new ConvexError("SIBLING_NAME_CONFLICT");
     }
 
@@ -537,11 +561,13 @@ export const ensurePersonalOrg = mutation({
 
     const existing = await ctx.db
       .query("files")
-      .withIndex("by_parent", (q) => q.eq("parentId", accountId))
-      .collect();
+      .withIndex("by_parent_type", (q) =>
+        q.eq("parentId", accountId).eq("type", "dir"),
+      )
+      .first();
 
-    if (existing.some((f) => f.type === "dir")) {
-      return { accountId, projectId: existing[0]!._id };
+    if (existing) {
+      return { accountId, projectId: existing._id };
     }
 
     const now = Date.now();

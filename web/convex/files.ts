@@ -24,11 +24,13 @@ export const insert = mutation({
     }
 
     if (args.parentId) {
-      const siblings = await ctx.db
+      const existing = await ctx.db
         .query("files")
-        .withIndex("by_parent", (q) => q.eq("parentId", args.parentId))
-        .collect();
-      if (siblings.some((s) => s.name === args.name)) {
+        .withIndex("by_parent", (q) =>
+          q.eq("parentId", args.parentId).eq("name", args.name),
+        )
+        .first();
+      if (existing) {
         throw new Error("SIBLING_NAME_CONFLICT");
       }
     }
