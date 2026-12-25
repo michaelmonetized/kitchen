@@ -1,4 +1,4 @@
-import { diffLines } from "diff";
+import { diffArrays } from "diff";
 
 export type BlameLine = {
   lineNumber: number;
@@ -24,7 +24,7 @@ type LineMeta = {
   timestamp: number;
 };
 
-function linesFromChange(value: string): string[] {
+function linesFromContent(value: string): string[] {
   if (value === "") return [];
   const trimmed = value.endsWith("\n") ? value.slice(0, -1) : value;
   if (trimmed === "") return [""];
@@ -41,73 +41,123 @@ function lineMeta(version: VersionSnapshot): LineMeta {
 }
 
 export function computeBlame(versions: VersionSnapshot[]): BlameLine[] {
-  const sorted = [...versions].sort((a, b) => a._creationTime - b._creationTime);
-  if (sorted.length === 0) return [];
+  if (versions.length === 0) return [];
+  const sorted =
+    versions.length > 1
+      ? [...versions].sort((a, b) => a._creationTime - b._creationTime)
+      : versions;
 
   let lines: string[] = [];
   let meta: LineMeta[] = [];
+  let prevContent: string | null = null;
 
   for (const version of sorted) {
+    if (prevContent !== null && version.content === prevContent) {
+      continue;
+    }
+    prevContent = version.content;
+
+    const currentMeta = lineMeta(version);
+    const nextLines = linesFromContent(version.content);
+
     if (lines.length === 0) {
-      lines = linesFromChange(version.content);
-      meta = lines.map(() => lineMeta(version));
+      lines = nextLines;
+      meta = new Array<LineMeta>(lines.length).fill(currentMeta);
       continue;
     }
 
-    const changes = diffLines(lines.join("\n"), version.content);
-    const nextLines: string[] = [];
-    const nextMeta: LineMeta[] = [];
-    let srcIdx = 0;
+    if (nextLines.length === 0) {
+      lines = [];
+      meta = [];
+      continue;
+    }
 
-    for (let i = 0; i < changes.length; i++) {
-      const change = changes[i];
+    const prevLen = lines.length;
+    const nextLen = nextLines.length;
+    const minLen = prevLen < nextLen ? prevLen : nextLen;
 
-      if (!change.added && !change.removed) {
-        for (const line of linesFromChange(change.value)) {
-          nextLines.push(line);
-          nextMeta.push(meta[srcIdx] ?? lineMeta(version));
-          srcIdx++;
+    let prefix = 0;
+    while (prefix < minLen && lines[prefix] === nextLines[prefix]) {
+      prefix++;
+    }
+
+    let suffix = 0;
+    const maxSuffix = minLen - prefix;
+    while (
+      suffix < maxSuffix &&
+      lines[prevLen - 1 - suffix] === nextLines[nextLen - 1 - suffix]
+    ) {
+      suffix++;
+    }
+
+    // Identical line content (e.g., only trailing newline differed)
+    if (prefix === prevLen && prefix === nextLen) {
+      continue;
+    }
+
+    const nextMeta = new Array<LineMeta>(nextLen);
+    for (let i = 0; i < prefix; i++) {
+      nextMeta[i] = meta[i];
+    }
+
+    const prevMidEnd = prevLen - suffix;
+    const nextMidEnd = nextLen - suffix;
+
+    if (prefix === prevMidEnd) {
+      // Pure insertion in the middle
+      for (let i = prefix; i < nextMidEnd; i++) {
+        nextMeta[i] = currentMeta;
+      }
+    } else if (prefix === nextMidEnd) {
+      // Pure deletion in the middle — nothing to write between prefix and suffix
+    } else {
+      const prevMid = lines.slice(prefix, prevMidEnd);
+      const nextMid = nextLines.slice(prefix, nextMidEnd);
+      const changes = diffArrays(prevMid, nextMid);
+      let srcIdx = prefix;
+      let dstIdx = prefix;
+
+      for (let i = 0; i < changes.length; i++) {
+        const change = changes[i];
+        const count = change.value.length;
+
+        if (!change.added && !change.removed) {
+          for (let k = 0; k < count; k++) {
+            nextMeta[dstIdx++] = meta[srcIdx++] ?? currentMeta;
+          }
+          continue;
         }
-        continue;
-      }
 
-      if (
-        change.removed &&
-        i + 1 < changes.length &&
-        changes[i + 1].added
-      ) {
-        srcIdx += linesFromChange(change.value).length;
-        i++;
-        for (const line of linesFromChange(changes[i].value)) {
-          nextLines.push(line);
-          nextMeta.push(lineMeta(version));
+        if (change.removed) {
+          srcIdx += count;
+          continue;
         }
-        continue;
-      }
 
-      if (change.removed) {
-        srcIdx += linesFromChange(change.value).length;
-        continue;
-      }
-
-      if (change.added) {
-        for (const line of linesFromChange(change.value)) {
-          nextLines.push(line);
-          nextMeta.push(lineMeta(version));
+        if (change.added) {
+          for (let k = 0; k < count; k++) {
+            nextMeta[dstIdx++] = currentMeta;
+          }
         }
       }
+    }
+
+    for (let i = 0; i < suffix; i++) {
+      nextMeta[nextLen - 1 - i] = meta[prevLen - 1 - i];
     }
 
     lines = nextLines;
     meta = nextMeta;
   }
 
-  return lines.map((text, index) => ({
-    lineNumber: index + 1,
-    text,
-    authorUserId: meta[index].authorUserId,
-    authorLabel: meta[index].authorLabel,
-    versionId: meta[index].versionId,
-    timestamp: meta[index].timestamp,
-  }));
+  return lines.map((text, index) => {
+    const m = meta[index];
+    return {
+      lineNumber: index + 1,
+      text,
+      authorUserId: m.authorUserId,
+      authorLabel: m.authorLabel,
+      versionId: m.versionId,
+      timestamp: m.timestamp,
+    };
+  });
 }
