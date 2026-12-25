@@ -1,4 +1,4 @@
-import { diffLines } from "diff";
+import { diffArrays } from "diff";
 
 export type PickSide = "left" | "right" | "both" | "skip";
 
@@ -10,7 +10,7 @@ export type MergeRow = {
   pick: PickSide;
 };
 
-function linesFromChange(value: string): string[] {
+function linesFromContent(value: string): string[] {
   if (value === "") return [];
   const trimmed = value.endsWith("\n") ? value.slice(0, -1) : value;
   if (trimmed === "") return [""];
@@ -18,79 +18,150 @@ function linesFromChange(value: string): string[] {
 }
 
 export function buildMergeRows(left: string, right: string): MergeRow[] {
-  const changes = diffLines(left, right);
+  const leftLines = linesFromContent(left);
+  const rightLines = linesFromContent(right);
+  const leftLen = leftLines.length;
+  const rightLen = rightLines.length;
+  const minLen = leftLen < rightLen ? leftLen : rightLen;
+
+  let prefix = 0;
+  while (prefix < minLen && leftLines[prefix] === rightLines[prefix]) {
+    prefix++;
+  }
+
+  let suffix = 0;
+  const maxSuffix = minLen - prefix;
+  while (
+    suffix < maxSuffix &&
+    leftLines[leftLen - 1 - suffix] === rightLines[rightLen - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
   const rows: MergeRow[] = [];
   let id = 0;
 
-  for (let i = 0; i < changes.length; i++) {
-    const change = changes[i];
+  for (let i = 0; i < prefix; i++) {
+    const line = leftLines[i];
+    rows.push({
+      id: String(id++),
+      left: line,
+      right: line,
+      kind: "equal",
+      pick: "both",
+    });
+  }
 
-    if (!change.added && !change.removed) {
-      for (const line of linesFromChange(change.value)) {
-        rows.push({
-          id: String(id++),
-          left: line,
-          right: line,
-          kind: "equal",
-          pick: "both",
-        });
-      }
-      continue;
+  const leftMidEnd = leftLen - suffix;
+  const rightMidEnd = rightLen - suffix;
+
+  if (prefix === leftMidEnd) {
+    for (let i = prefix; i < rightMidEnd; i++) {
+      rows.push({
+        id: String(id++),
+        left: null,
+        right: rightLines[i],
+        kind: "right",
+        pick: "right",
+      });
     }
-
-    if (
-      change.removed &&
-      i + 1 < changes.length &&
-      changes[i + 1].added
-    ) {
-      const leftLines = linesFromChange(change.value);
-      const rightLines = linesFromChange(changes[i + 1].value);
-      const maxLen = Math.max(leftLines.length, rightLines.length);
-
-      for (let j = 0; j < maxLen; j++) {
-        const leftLine = leftLines[j] ?? null;
-        const rightLine = rightLines[j] ?? null;
-        rows.push({
-          id: String(id++),
-          left: leftLine,
-          right: rightLine,
-          kind: "conflict",
-          pick:
-            leftLine !== null && rightLine === null
-              ? "left"
-              : rightLine !== null && leftLine === null
-                ? "right"
-                : "left",
-        });
-      }
-      i++;
-      continue;
+  } else if (prefix === rightMidEnd) {
+    for (let i = prefix; i < leftMidEnd; i++) {
+      rows.push({
+        id: String(id++),
+        left: leftLines[i],
+        right: null,
+        kind: "left",
+        pick: "left",
+      });
     }
+  } else {
+    const changes = diffArrays(
+      leftLines.slice(prefix, leftMidEnd),
+      rightLines.slice(prefix, rightMidEnd),
+    );
 
-    if (change.removed) {
-      for (const line of linesFromChange(change.value)) {
-        rows.push({
-          id: String(id++),
-          left: line,
-          right: null,
-          kind: "left",
-          pick: "left",
-        });
-      }
-      continue;
-    }
+    for (let i = 0; i < changes.length; i++) {
+      const change = changes[i];
 
-    if (change.added) {
-      for (const line of linesFromChange(change.value)) {
-        rows.push({
-          id: String(id++),
-          left: null,
-          right: line,
-          kind: "right",
-          pick: "right",
-        });
+      if (!change.added && !change.removed) {
+        for (const line of change.value) {
+          rows.push({
+            id: String(id++),
+            left: line,
+            right: line,
+            kind: "equal",
+            pick: "both",
+          });
+        }
+        continue;
+      }
+
+      if (
+        change.removed &&
+        i + 1 < changes.length &&
+        changes[i + 1].added
+      ) {
+        const removedLines = change.value;
+        const addedLines = changes[i + 1].value;
+        const maxLen = Math.max(removedLines.length, addedLines.length);
+
+        for (let j = 0; j < maxLen; j++) {
+          const leftLine = removedLines[j] ?? null;
+          const rightLine = addedLines[j] ?? null;
+          rows.push({
+            id: String(id++),
+            left: leftLine,
+            right: rightLine,
+            kind: "conflict",
+            pick:
+              leftLine !== null && rightLine === null
+                ? "left"
+                : rightLine !== null && leftLine === null
+                  ? "right"
+                  : "left",
+          });
+        }
+        i++;
+        continue;
+      }
+
+      if (change.removed) {
+        for (const line of change.value) {
+          rows.push({
+            id: String(id++),
+            left: line,
+            right: null,
+            kind: "left",
+            pick: "left",
+          });
+        }
+        continue;
+      }
+
+      if (change.added) {
+        for (const line of change.value) {
+          rows.push({
+            id: String(id++),
+            left: null,
+            right: line,
+            kind: "right",
+            pick: "right",
+          });
+        }
       }
     }
+  }
+
+  for (let i = leftMidEnd; i < leftLen; i++) {
+    const line = leftLines[i];
+    rows.push({
+      id: String(id++),
+      left: line,
+      right: line,
+      kind: "equal",
+      pick: "both",
+    });
   }
 
   return rows;

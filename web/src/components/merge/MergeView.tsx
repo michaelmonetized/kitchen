@@ -55,13 +55,13 @@ function rowBg(kind: MergeRow["kind"]) {
 
 function MergeLinePicker({
   rows,
+  preview,
   onRowsChange,
 }: {
   rows: MergeRow[];
+  preview: string;
   onRowsChange: (rows: MergeRow[]) => void;
 }) {
-  const computedPreview = useMemo(() => composeMergedContent(rows), [rows]);
-
   const setPick = useCallback(
     (rowId: string, pick: PickSide) => {
       onRowsChange(
@@ -129,7 +129,7 @@ function MergeLinePicker({
           Preview
         </header>
         <pre className="max-h-48 overflow-auto p-3 font-mono text-xs leading-relaxed text-stone-800">
-          {computedPreview}
+          {preview}
         </pre>
       </section>
     </>
@@ -343,7 +343,11 @@ export function MergeView({
       </div>
 
       {left && right && mergeRows?.key === mergeKey && (
-        <MergeLinePicker rows={mergeRows.rows} onRowsChange={handleRowsChange} />
+        <MergeLinePicker
+          rows={mergeRows.rows}
+          preview={preview}
+          onRowsChange={handleRowsChange}
+        />
       )}
     </div>
   );
