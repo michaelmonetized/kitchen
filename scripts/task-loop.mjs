@@ -6,7 +6,7 @@
  *   node scripts/task-loop.mjs next
  *   KITCHEN_LOOP_SERIES=qa node scripts/task-loop.mjs status
  */
-import { execSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -216,28 +216,36 @@ function cmdBump() {
   console.log(state.iteration);
 }
 
-function cmdVerify() {
+function runAsync(command, args, opts = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { stdio: "inherit", ...opts });
+    child.on("close", (code) => resolve(code ?? 1));
+    child.on("error", () => resolve(1));
+  });
+}
+
+async function cmdVerify() {
   const webDir = join(root, "web");
   if (!existsSync(join(webDir, "package.json"))) {
     console.error("web/package.json missing");
     process.exit(1);
   }
-  execSync("npm run build", { cwd: webDir, stdio: "inherit" });
-  try {
-    execSync("npm run lint", { cwd: webDir, stdio: "inherit" });
-  } catch {
-    // lint warnings allowed
-  }
+  const tasks = [
+    runAsync("npm", ["run", "build"], {
+      cwd: webDir,
+      env: {
+        ...process.env,
+        ...(cfg.series === "qa" ? { NEXT_SKIP_BUILD_TYPECHECK: "1" } : {}),
+      },
+    }),
+    runAsync("npm", ["run", "lint"], { cwd: webDir }),
+  ];
   if (cfg.series === "qa") {
-    try {
-      execSync("npx tsc --noEmit -p tsconfig.json", {
-        cwd: webDir,
-        stdio: "inherit",
-      });
-    } catch {
-      process.exit(1);
-    }
+    tasks.push(runAsync("npm", ["run", "typecheck"], { cwd: root }));
   }
+  const [buildCode, _lintCode, tscCode] = await Promise.all(tasks);
+  if (buildCode !== 0) process.exit(buildCode);
+  if (cfg.series === "qa" && tscCode !== 0) process.exit(tscCode ?? 1);
 }
 
 const command = process.argv[2] ?? "help";
@@ -259,7 +267,7 @@ switch (command) {
     cmdBump();
     break;
   case "verify":
-    cmdVerify();
+    await cmdVerify();
     break;
   default:
     console.error(

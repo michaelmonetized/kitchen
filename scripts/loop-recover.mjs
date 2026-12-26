@@ -55,7 +55,10 @@ function buildOk() {
 const tasks = taskFiles().map(parseTask);
 const incomplete = tasks.filter((t) => !t.done);
 const webExists = existsSync(join(root, "web", "package.json"));
-const buildPasses = webExists && buildOk();
+// Only run the expensive web build check when all tasks are complete and no
+// incomplete-task recovery takes precedence.
+const buildPasses =
+  webExists && incomplete.length === 0 ? buildOk() : null;
 
 const recovery = [];
 
@@ -74,7 +77,7 @@ if (!webExists) {
       .slice(0, 3)
       .map((t) => `Complete ${t.filename} (${t.pending.length} criteria left)`),
   });
-} else if (!buildPasses) {
+} else if (buildPasses === false) {
   recovery.push({
     name: "recover-build",
     goal: "Fix web production build failures",

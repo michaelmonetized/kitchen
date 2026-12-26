@@ -92,7 +92,7 @@ export async function runChangesCommand(argv: string[]): Promise<void> {
   const ctx = await resolveProjectContext(options.path);
 
   const auth = await loadAuth();
-  let client = await createClient(ctx.convexUrl, auth);
+  const client = await createClient(ctx.convexUrl, auth);
 
   let projectId: string | undefined = ctx.projectId;
   if (!projectId && auth) {
@@ -111,7 +111,7 @@ export async function runChangesCommand(argv: string[]): Promise<void> {
     throw new Error(`Project not found for slug "${ctx.projectSlug}"`);
   }
 
-  let resolved = await queryOrFail(
+  const resolved = await queryOrFail(
     () =>
       client.query(api.cli.resolveFileByPath, {
         projectId,
@@ -121,18 +121,6 @@ export async function runChangesCommand(argv: string[]): Promise<void> {
   );
 
   if (!resolved && !auth) failAuthRequired();
-
-  if (!resolved && auth) {
-    client = await createClient(ctx.convexUrl, auth);
-    resolved = await queryOrFail(
-      () =>
-        client.query(api.cli.resolveFileByPath, {
-          projectId,
-          relativePath: ctx.relativePath,
-        }) as Promise<{ fileId: string; isPublic: boolean } | null>,
-      auth,
-    );
-  }
 
   if (!resolved) {
     console.error(`File not found: ${ctx.relativePath}`);

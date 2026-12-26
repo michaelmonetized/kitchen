@@ -68,7 +68,7 @@ async function waitFor(
   label,
   predicate,
   timeout = timeoutMs,
-  interval = 500,
+  interval = 100,
 ) {
   const start = Date.now();
   while (Date.now() - start < timeout) {
@@ -251,8 +251,8 @@ async function main() {
     });
     pass("cloud→disk wrote file bytes");
 
-    // Let echo suppression expire and watcher path map settle
-    await new Promise((r) => setTimeout(r, 1500));
+    // Let echo suppression (500ms TTL) expire and watcher path map settle
+    await new Promise((r) => setTimeout(r, 600));
 
     const localEdit = `local-edit-${stamp}\n`;
     await writeFile(localPath, seed + localEdit, "utf8");
@@ -343,7 +343,7 @@ async function main() {
     }
 
     await waitFor("echo storm debounce settle", async () => {
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, 1000));
       return true;
     });
 
@@ -467,7 +467,7 @@ async function main() {
         return false;
       }
     });
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, 600));
 
     const userAEdit = `user-a-${stamp}\n`;
     await writeFile(forkPath, forkSeed + userAEdit, "utf8");
