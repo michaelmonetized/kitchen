@@ -1,6 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "installCommand": "npm install && npm run build -w @kitchen/collab-protocol && npm run build -w @kitchen/collab-relay",
+  "installCommand": "npm install && npm run build",
   "buildCommand": "npm run build -w web",
   "outputDirectory": "web/.next",
   "framework": "nextjs"

@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/collab-protocol" },
+    { "path": "packages/collab-relay" },
+    { "path": "packages/collab-agent" },
+    { "path": "packages/mirror-client" },
+    { "path": "packages/kitchen-cli" }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/collab-protocol" },
+    { "path": "packages/collab-relay" },
+    { "path": "packages/collab-agent" }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/mirror-client" },
+    { "path": "packages/kitchen-cli" }
+  ]
+}

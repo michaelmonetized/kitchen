@@ -1,6 +1,14 @@
 node_modules/
 packages/*/dist/
+**/*.tsbuildinfo
+**/.eslintcache
 .DS_Store
 .kitchen-loop/
+.env
+.env.local
+.env.*.local
+web/.next/
 web/.env
-web/.env.local
+web/.env.*
+!web/.env.example
+coverage/

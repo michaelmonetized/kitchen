@@ -6,13 +6,14 @@
     "web"
   ],
   "scripts": {
-    "build": "npm run build -w @kitchen/collab-protocol && npm run build -w @kitchen/collab-relay && npm run build -w @kitchen/collab-agent",
+    "build": "tsc -b tsconfig.collab.json",
+    "build:packages": "tsc -b tsconfig.packages.json",
     "spike:pair": "npm run build && node scripts/spike-pair.mjs",
     "test": "npm run spike:pair",
     "dev:web": "npm run dev -w web",
     "dev:mirror": "npm run dev -w @kitchen/mirror-client",
     "mirror": "npm run start -w @kitchen/mirror-client",
-    "build:cli": "npm run build -w @kitchen/mirror-client && npm run build -w @kitchen/cli",
+    "build:cli": "tsc -b tsconfig.cli.json",
     "verify:cli": "npm run verify -w @kitchen/cli",
     "smoke:mirror": "node scripts/mirror-smoke.mjs",
     "build:web": "npm run build -w web",
