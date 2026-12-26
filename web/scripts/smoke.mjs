@@ -10,9 +10,6 @@
 import { readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createClerkClient } from "@clerk/backend";
-import { ConvexHttpClient } from "convex/browser";
-import { api } from "../convex/_generated/api.js";
 
 const webDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -74,7 +71,7 @@ async function fetchCheck(path, { contains, status = 200 } = {}) {
   return text;
 }
 
-async function getClerkConvexToken() {
+async function getClerkConvexToken(createClerkClient) {
   const secretKey = process.env.CLERK_SECRET_KEY;
   if (!secretKey) {
     fail("CLERK_SECRET_KEY required for authenticated smoke flow");
@@ -147,8 +144,14 @@ function resolveConvexUrl() {
 
 async function runConvexFlow() {
   const convexUrl = resolveConvexUrl();
+  const [{ createClerkClient }, { ConvexHttpClient }, { api }] =
+    await Promise.all([
+      import("@clerk/backend"),
+      import("convex/browser"),
+      import("../convex/_generated/api.js"),
+    ]);
 
-  const jwt = await getClerkConvexToken();
+  const jwt = await getClerkConvexToken(createClerkClient);
   const client = new ConvexHttpClient(convexUrl);
   client.setAuth(jwt);
 
