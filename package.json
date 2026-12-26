@@ -6,14 +6,18 @@
     "web"
   ],
   "scripts": {
-    "build": "tsc -b tsconfig.collab.json",
-    "build:packages": "tsc -b tsconfig.packages.json",
-    "spike:pair": "tsc -b tsconfig.collab.json && node scripts/spike-pair.mjs",
-    "test": "tsc -b tsconfig.collab.json && node scripts/spike-pair.mjs",
+    "build": "tsgo -b tsconfig.collab.json",
+    "build:packages": "tsgo -b tsconfig.packages.json",
+    "spike:pair": "tsgo -b tsconfig.collab.json && node scripts/spike-pair.mjs",
+    "test": "tsgo -b tsconfig.collab.json && node scripts/spike-pair.mjs",
+    "typecheck": "node scripts/check.mjs --typecheck-only",
+    "lint": "oxlint web/src packages/collab-protocol/src packages/collab-relay/src packages/collab-agent/src packages/mirror-client/src packages/kitchen-cli/src",
+    "lint:eslint": "npm run lint:eslint -w web",
+    "check": "node scripts/check.mjs",
     "dev:web": "npm run dev -w web",
     "dev:mirror": "npm run dev -w @kitchen/mirror-client",
     "mirror": "npm run start -w @kitchen/mirror-client",
-    "build:cli": "tsc -b tsconfig.cli.json",
+    "build:cli": "tsgo -b tsconfig.cli.json",
     "verify:cli": "node packages/kitchen-cli/scripts/verify.mjs",
     "smoke:mirror": "node scripts/mirror-smoke.mjs",
     "build:web": "npm run build -w web",
@@ -29,6 +33,8 @@
     "@kitchen/cli": "*"
   },
   "devDependencies": {
+    "@typescript/native-preview": "^7.0.0-dev.20260707.2",
+    "oxlint": "^1.99.0",
     "playwright": "^1.44.1"
   }
 }
