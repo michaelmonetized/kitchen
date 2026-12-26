@@ -25,6 +25,22 @@ Instructions for autonomous agents (`gx`, `./loop.sh`, Cursor, Grok).
 5. Merge is human — Pierre / line-pick UI
 6. Collab → checkpoint — no `collab_sessions` table
 
+## Fast verification commands
+
+Prefer these fast-path commands (single-process `tsgo` + `oxlint`, <1s warm) over raw `npx tsc` or uncached `eslint`:
+
+```bash
+npm run check                          # incremental packages build + tsgo (web + convex) + oxlint (~0.6s)
+npm run typecheck                      # tsgo across all packages, web, and convex (~1.5s)
+npm run lint                           # oxlint across web/src and packages/*/src (~0.5s)
+npm test                               # incremental collab build + spike:pair (~0.8s)
+npm run verify:cli                     # fail-closed CLI auth verification (~1.4s)
+SMOKE_BASE_URL=http://localhost:3000 npm run smoke:routes  # parallel route check with 10s timeout
+NEXT_SKIP_BUILD_TYPECHECK=1 npm run build:web              # skip duplicate tsc in next build after `npm run check`
+```
+
+When starting Next.js dev in shells that export `NODE_ENV=production`, force `NODE_ENV=development npm run dev:web`. `.npmrc` sets `include=dev` so `npm install` always installs `devDependencies`.
+
 ## Build loop
 
 ```bash

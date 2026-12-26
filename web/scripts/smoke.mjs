@@ -54,9 +54,15 @@ function pass(message) {
   console.log(`✓ ${message}`);
 }
 
+const routesOnly = process.argv.includes("--routes-only");
+const requestTimeoutMs = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
+
 async function fetchCheck(path, { contains, status = 200 } = {}) {
   const url = `${baseUrl}${path}`;
-  const res = await fetch(url, { redirect: "follow" });
+  const res = await fetch(url, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(requestTimeoutMs),
+  });
   if (res.status !== status) {
     fail(`${path} returned ${res.status}, expected ${status}`);
   }
@@ -181,15 +187,36 @@ async function runConvexFlow() {
   pass(`versions.insert (forked=${forked})`);
 }
 
-console.log(`Smoke test → ${baseUrl}\n`);
+console.log(`Smoke test → ${baseUrl}${routesOnly ? " (routes-only)" : ""}\n`);
 
-await fetchCheck("/api/health");
-const health = await fetch(`${baseUrl}/api/health`).then((r) => r.json());
-if (!health?.ok) fail("/api/health body missing ok:true");
+async function runRouteChecks() {
+  const checks = [
+    fetchCheck("/api/health").then((body) => {
+      let health;
+      try {
+        health = JSON.parse(body);
+      } catch {
+        fail("/api/health returned invalid JSON");
+      }
+      if (!health?.ok) fail("/api/health body missing ok:true");
+    }),
+    fetchCheck("/", { contains: "Kitchen" }),
+    fetchCheck("/sign-in", { contains: "sign" }),
+  ];
+  if (routesOnly) {
+    checks.push(
+      fetchCheck("/vision", { contains: "Vision" }),
+      fetchCheck("/mission", { contains: "Mission" }),
+      fetchCheck("/docs"),
+    );
+  }
+  await Promise.all(checks);
+}
 
-await fetchCheck("/", { contains: "Kitchen" });
-await fetchCheck("/sign-in", { contains: "sign" });
-
-await runConvexFlow();
+if (routesOnly) {
+  await runRouteChecks();
+} else {
+  await Promise.all([runRouteChecks(), runConvexFlow()]);
+}
 
 console.log("\nAll smoke checks passed.");

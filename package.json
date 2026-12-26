@@ -19,6 +19,7 @@
     "mirror": "npm run start -w @kitchen/mirror-client",
     "build:cli": "tsgo -b tsconfig.cli.json",
     "verify:cli": "node packages/kitchen-cli/scripts/verify.mjs",
+    "smoke:routes": "node web/scripts/smoke.mjs --routes-only",
     "smoke:mirror": "node scripts/mirror-smoke.mjs",
     "build:web": "npm run build -w web",
     "loop": "bash loop.sh",

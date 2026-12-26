@@ -2,8 +2,9 @@
 /**
  * Deploy Kitchen web to Convex production + Vercel production.
  */
-import { execSync } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { execSync, spawn } from "node:child_process";
+import { readFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -20,6 +21,11 @@ function runVercel(cmd, opts = {}) {
   execSync(cmd, { cwd: rootDir, stdio: "inherit", ...opts });
 }
 
+function runVercelCapture(cmd, opts = {}) {
+  console.log(`→ ${cmd}`);
+  return execSync(cmd, { cwd: rootDir, encoding: "utf8", ...opts });
+}
+
 function parseEnvFile(path) {
   if (!existsSync(path)) return {};
   const vars = {};
@@ -28,7 +34,14 @@ function parseEnvFile(path) {
     if (!trimmed || trimmed.startsWith("#")) continue;
     const eq = trimmed.indexOf("=");
     if (eq === -1) continue;
-    vars[trimmed.slice(0, eq)] = trimmed.slice(eq + 1);
+    let value = trimmed.slice(eq + 1);
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    vars[trimmed.slice(0, eq)] = value;
   }
   return vars;
 }
@@ -51,7 +64,47 @@ function getConvexProdUrls() {
   };
 }
 
-function syncVercelProductionEnv(convexProd = {}, siteUrl) {
+function pullCurrentVercelProductionEnv() {
+  const tmpFile = join(tmpdir(), `kitchen-vercel-prod-${process.pid}.env`);
+  try {
+    execSync(`vercel env pull ${JSON.stringify(tmpFile)} --environment=production --yes`, {
+      cwd: rootDir,
+      stdio: "pipe",
+      shell: true,
+    });
+    return parseEnvFile(tmpFile);
+  } catch {
+    return null;
+  } finally {
+    rmSync(tmpFile, { force: true });
+  }
+}
+
+function updateVercelEnvKey(key, value) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "vercel",
+      ["env", "add", key, "production", "--force", "--yes"],
+      { cwd: rootDir, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    child.stdin.end(value);
+    child.on("close", (code) => {
+      if (code === 0) {
+        console.log(`  synced ${key} → production`);
+        resolve();
+      } else {
+        reject(new Error(`vercel env add ${key} failed (${code}): ${stderr.trim()}`));
+      }
+    });
+    child.on("error", reject);
+  });
+}
+
+async function syncVercelProductionEnv(convexProd = {}, siteUrl) {
   const env = {
     ...parseEnvFile(join(webDir, ".env.local")),
     ...convexProd,
@@ -68,26 +121,24 @@ function syncVercelProductionEnv(convexProd = {}, siteUrl) {
     "NEXT_PUBLIC_SITE_URL",
   ];
 
+  const existing = pullCurrentVercelProductionEnv();
+  const updates = [];
+
   for (const key of keys) {
     const value = env[key] ?? process.env[key];
     if (!value) {
       console.warn(`  skip ${key} (not set)`);
       continue;
     }
-    try {
-      execSync(`vercel env rm ${key} production --yes`, {
-        cwd: rootDir,
-        stdio: "pipe",
-      });
-    } catch {
-      // not present yet
+    if (existing && existing[key] === value) {
+      console.log(`  unchanged ${key}`);
+      continue;
     }
-    execSync(`printf '%s' ${JSON.stringify(value)} | vercel env add ${key} production`, {
-      cwd: rootDir,
-      stdio: "inherit",
-      shell: true,
-    });
-    console.log(`  synced ${key} → production`);
+    updates.push(updateVercelEnvKey(key, value));
+  }
+
+  if (updates.length > 0) {
+    await Promise.all(updates);
   }
 }
 
@@ -114,30 +165,19 @@ console.log(`  production Convex → ${convexProd.NEXT_PUBLIC_CONVEX_URL}`);
 
 const siteUrl =
   process.env.NEXT_PUBLIC_SITE_URL ?? "https://kitchen-gilt-nine.vercel.app";
-syncVercelProductionEnv(convexProd, siteUrl);
+await syncVercelProductionEnv(convexProd, siteUrl);
 
 run("npx convex deploy --yes");
 
-runVercel("vercel deploy --prod --yes");
-
-const deploymentUrl = execSync("vercel ls --prod 2>/dev/null | head -1 || true", {
-  cwd: rootDir,
-  encoding: "utf8",
-  shell: true,
-}).trim();
-
-const prodAlias = execSync(
-  "vercel inspect --prod 2>/dev/null | grep -m1 'https://' || true",
-  { cwd: rootDir, encoding: "utf8", shell: true },
-).trim();
+const deployOutput = runVercelCapture("vercel deploy --prod --yes");
+process.stdout.write(deployOutput);
+const deployedUrl = deployOutput.match(/https:\/\/[a-z0-9.-]+\.vercel\.app/g)?.at(-1);
 
 const baseUrl =
   process.env.SMOKE_BASE_URL ??
-  (prodAlias.startsWith("http")
-    ? prodAlias
-    : deploymentUrl.startsWith("http")
-      ? deploymentUrl
-      : "https://kitchen.vercel.app");
+  siteUrl ??
+  deployedUrl ??
+  "https://kitchen.vercel.app";
 
 console.log(`\n→ smoke test ${baseUrl}`);
 execSync(`SMOKE_BASE_URL=${JSON.stringify(baseUrl)} node scripts/smoke.mjs`, {
